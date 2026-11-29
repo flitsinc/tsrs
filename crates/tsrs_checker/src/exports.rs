@@ -595,6 +595,34 @@ impl Checker {
     pub fn has_properties_of_structured_type_exported(&mut self, t: P<Type>) -> bool {
         self.has_properties_of_structured_type(t)
     }
+
+    // Not in Go: the variance the checker measures for each of a generic type's own type parameters, in the order
+    // `get_local_type_parameters_of_class_or_interface_or_type_alias_exported` lists them. `symbol` is a type alias
+    // (`getAliasVariances`), a class or an interface (`getVariances` of its declared type), never an alias symbol;
+    // any other symbol has none. A parameter that declares `in` or `out` reads as its modifiers say; any other is
+    // measured from the type's shape, through every type it reaches, as relating two instantiations does. Empty when
+    // the type takes no parameters, or when measuring it met itself circularly, which relations read as covariant.
+    pub fn get_type_parameter_variances_exported(
+        &mut self,
+        symbol: P<Symbol>,
+    ) -> &'static [VarianceFlags] {
+        let flags = symbol.flags();
+        if flags.intersects(SymbolFlags::TypeAlias) {
+            // Resolving the declared type records the alias's type parameters in its links.
+            self.get_declared_type_of_symbol(symbol);
+            return self.get_alias_variances(symbol);
+        }
+        if !flags.intersects(SymbolFlags::Class | SymbolFlags::Interface) {
+            return &[];
+        }
+        let declared = self.get_declared_type_of_symbol(symbol);
+        if !declared.object_flags().intersects(ObjectFlags::ClassOrInterface) {
+            return &[];
+        }
+        let outer = declared.as_interface_type().outer_type_parameters().len();
+        let variances = self.get_variances(declared);
+        variances.get(outer..).unwrap_or_default()
+    }
 }
 
 // exports.go:410
