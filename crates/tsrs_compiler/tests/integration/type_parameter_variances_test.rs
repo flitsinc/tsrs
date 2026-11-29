@@ -3,8 +3,9 @@
 
 use std::sync::Arc;
 
-use tsrs_checker::VarianceFlags;
-use tsrs_compiler::{Context, ProgramOptions, new_compiler_host, new_program};
+use tsrs_ast::Symbol;
+use tsrs_checker::{SignatureKind, VarianceFlags};
+use tsrs_compiler::{CheckerHandle, Context, ProgramOptions, new_compiler_host, new_program};
 use tsrs_core::P;
 use tsrs_tsoptions::{self as tsoptions, ParseConfigHost};
 use tsrs_vfs::{FS, vfstest};
@@ -22,8 +23,8 @@ impl ParseConfigHost for ConfigHost {
     }
 }
 
-/// Each export of `/src/a.ts` by name, with the variances the checker measures for it.
-fn variances_of(source: &str) -> Vec<(String, Vec<VarianceFlags>)> {
+/// A checker for a program of `/src/a.ts` alone, and the module's symbol.
+fn checked(source: &str) -> (CheckerHandle, P<Symbol>) {
     let files = [
         (
             "/src/tsconfig.json",
@@ -48,18 +49,30 @@ fn variances_of(source: &str) -> Vec<(String, Vec<VarianceFlags>)> {
     let file = program.get_source_file("/src/a.ts").expect("the module");
     let mut checker = program.get_type_checker(&Context::default());
     let module = checker.get_symbol_of_node_exported(file.as_node()).expect("a module symbol");
+    (checker, module)
+}
+
+/// The variances the checker measures for `symbol`, checked to pair with its own type parameters.
+fn variances_for(checker: &mut CheckerHandle, symbol: P<Symbol>) -> Vec<VarianceFlags> {
+    let variances = checker.get_type_parameter_variances_exported(symbol).to_vec();
+    let parameters =
+        checker.get_local_type_parameters_of_class_or_interface_or_type_alias_exported(symbol);
+    assert!(
+        variances.is_empty() || variances.len() == parameters.len(),
+        "{}: {} variances for {} parameters",
+        symbol.name(),
+        variances.len(),
+        parameters.len()
+    );
+    variances
+}
+
+/// Each export of `/src/a.ts` by name, with the variances the checker measures for it.
+fn variances_of(source: &str) -> Vec<(String, Vec<VarianceFlags>)> {
+    let (mut checker, module) = checked(source);
     let mut listed = Vec::new();
     for export in checker.get_exports_of_module_exported(module) {
-        let variances = checker.get_type_parameter_variances_exported(export).to_vec();
-        let parameters =
-            checker.get_local_type_parameters_of_class_or_interface_or_type_alias_exported(export);
-        assert!(
-            variances.is_empty() || variances.len() == parameters.len(),
-            "{}: {} variances for {} parameters",
-            export.name(),
-            variances.len(),
-            parameters.len()
-        );
+        let variances = variances_for(&mut checker, export);
         listed.push((export.name().to_string(), variances));
     }
     listed.sort();
@@ -122,4 +135,22 @@ export const value = 1;
             ("value", &[]),
         ],
     );
+}
+
+/// A class declared inside a generic function takes the function's type parameters too, outer ones first: only the
+/// class's own are read, as its own type parameters list them.
+#[test]
+fn a_local_class_reads_only_its_own_parameters() {
+    let (mut checker, module) = checked(
+        "export function make<O>() {\n    class Local<T> { outer!: O; write!: (value: T) => void }\n    return Local;\n}\n",
+    );
+    let make = checker.get_exports_of_module_exported(module)[0];
+    let make_type = checker.get_type_of_symbol_exported(make);
+    let signature = checker.get_signatures_of_type_exported(make_type, SignatureKind::Call)[0];
+    let local = checker
+        .get_return_type_of_signature_exported(signature)
+        .symbol()
+        .expect("the class's constructor type has its symbol");
+    assert_eq!(local.name(), "Local");
+    assert_eq!(variances_for(&mut checker, local), [VarianceFlags::Contravariant]);
 }
