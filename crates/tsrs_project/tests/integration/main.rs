@@ -4,10 +4,12 @@ mod background {
 }
 mod bulkcache_test;
 mod checkerpool_test;
+mod config_regions_test;
 mod configfileregistry_test;
 mod contentmapper_test;
 mod overlayfs_test;
 mod ownercache_test;
+mod program_regions_test;
 mod project_test;
 mod projectcollectionbuilder_test;
 mod projecttestutil;
