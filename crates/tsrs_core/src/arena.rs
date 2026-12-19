@@ -1255,8 +1255,8 @@ pub fn trim_own_arena_tail() {
                 crate::reserve::discard(
                     a.ptr.get().with_addr(lo),
                     ptr - lo,
-                    crate::reserve::PageUse::Retired,
-                )
+                    crate::reserve::PageUse::Reusable,
+                );
             };
         }
     }

@@ -293,6 +293,7 @@ pub fn page_size() -> usize {
 }
 
 #[cfg(unix)]
+#[derive(Clone, Copy)]
 pub(crate) enum PageUse {
     Retired,
     Reusable,
@@ -300,7 +301,7 @@ pub(crate) enum PageUse {
 
 /// Returns only whole pages inside a dead range, leaving live neighbours untouched. Retired addresses
 /// stay taken so a stale key in a table keyed by address stays stale. A reusable slab must remain writable
-/// when handed out again. Linux MADV_DONTNEED preserves write permissions without splitting mappings.
+/// when handed out again. Linux `MADV_DONTNEED` preserves write permissions without splitting mappings.
 /// Elsewhere a fresh mapping also drops the pages from the macOS footprint immediately.
 ///
 /// Bound: a retired range stays taken, so a run uses as much of the reservation as if the memory had never
