@@ -1251,7 +1251,13 @@ pub fn trim_own_arena_tail() {
         let lo = (ptr & !(huge - 1)).max(start);
         if ptr & !(PAGE - 1) > lo {
             // SAFETY: `lo .. ptr` lies in the current chunk below the finger: never handed out, nothing points into it.
-            unsafe { crate::reserve::discard(a.ptr.get().with_addr(lo), ptr - lo) };
+            unsafe {
+                crate::reserve::discard(
+                    a.ptr.get().with_addr(lo),
+                    ptr - lo,
+                    crate::reserve::PageUse::Retired,
+                )
+            };
         }
     }
 }
@@ -1562,11 +1568,12 @@ impl Drop for RegionInner {
         if !retire && arena.registered {
             for &(start, size) in &chunks {
                 // SAFETY: every value in this region has been dropped and its slab references remain held.
-                // Reclaim rounds inward, so adjacent live carves and future carves of the current slab are safe.
+                // Discard rounds inward, so adjacent live carves and future carves of the current slab are safe.
                 unsafe {
-                    crate::reserve::reclaim(
+                    crate::reserve::discard(
                         std::ptr::with_exposed_provenance_mut::<u8>(start),
                         size,
+                        crate::reserve::PageUse::Reusable,
                     );
                 }
             }
@@ -1725,6 +1732,7 @@ pub mod retired {
                 crate::reserve::discard(
                     std::ptr::with_exposed_provenance_mut::<u8>(first),
                     last - first,
+                    crate::reserve::PageUse::Retired,
                 );
             };
         }

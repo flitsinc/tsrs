@@ -168,14 +168,14 @@ fn commit(p: *mut u8, len: usize, huge: bool) {
 }
 
 #[cfg(unix)]
-fn decommit(p: *mut u8, len: usize) {
-    // A fixed no-access mapping over the range drops its pages (macOS and Linux) and keeps the range reserved.
+fn decommit(p: *mut u8, len: usize, protection: libc::c_int) {
+    // A fixed mapping over the range drops its pages and keeps the range reserved.
     // SAFETY: `p .. p + len` lies inside the reservation and nothing uses it any more.
     let q = unsafe {
         libc::mmap(
             p.cast(),
             len,
-            libc::PROT_NONE,
+            protection,
             libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | libc::MAP_FIXED,
             -1,
             0,
@@ -274,7 +274,7 @@ pub fn alloc_chunk(size: usize, huge: bool) -> *mut u8 {
 /// Nothing may use the chunk afterwards.
 pub unsafe fn release_chunk(p: *mut u8, size: usize) {
     let size = size.next_multiple_of(GRANULE);
-    decommit(p, size);
+    decommit(p, size, libc::PROT_NONE);
     let off = p.addr() - base().addr();
     CHUNKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).put(off, size);
 }
@@ -292,15 +292,18 @@ pub fn page_size() -> usize {
     })
 }
 
-/// Gives the memory of the whole pages inside `p .. p + len` (part of a chunk from `alloc_chunk`) back to the
-/// system without returning the range: it is never handed out again, so no later object gets the address of
-/// one that was there (a stale key in a table keyed by address stays stale). For a freed file region whose
-/// neighbours in its slab are alive (`arena::Region::retire_on_free`). Linux: `MADV_DONTNEED` (no mapping
-/// split, so no growth in the number of mappings; a stray read sees zeros). Elsewhere: a no-access mapping
-/// over the pages, as `decommit` (a stray access faults), which also takes them out of the macOS footprint at
-/// once (`MADV_FREE` only marks them reclaimable).
+#[cfg(unix)]
+pub(crate) enum PageUse {
+    Retired,
+    Reusable,
+}
+
+/// Returns only whole pages inside a dead range, leaving live neighbours untouched. Retired addresses
+/// stay taken so a stale key in a table keyed by address stays stale. A reusable slab must remain writable
+/// when handed out again. Linux MADV_DONTNEED preserves write permissions without splitting mappings.
+/// Elsewhere a fresh mapping also drops the pages from the macOS footprint immediately.
 ///
-/// Bound: a discarded range stays taken, so a run uses as much of the reservation as if the memory had never
+/// Bound: a retired range stays taken, so a run uses as much of the reservation as if the memory had never
 /// been freed, which is what the batch compiler did before. The retired file regions of a `--noEmit` check
 /// hold their chunks' capacity (vscode: 408 MB for 2,337 leaves; 2.0 GB of the reservation in use at the peak
 /// with 4 checkers, with or without freeing). File regions take about a third more reservation than the bytes
@@ -310,8 +313,9 @@ pub fn page_size() -> usize {
 ///
 /// # Safety
 /// Nothing may use the memory afterwards.
+/// A reusable slab may be handed out as fresh storage once all its previous users have released it.
 #[cfg(unix)]
-pub(crate) unsafe fn discard(p: *mut u8, len: usize) {
+pub(crate) unsafe fn discard(p: *mut u8, len: usize, usage: PageUse) {
     let page = page_size();
     let start = p.addr().next_multiple_of(page);
     let end = (p.addr() + len) & !(page - 1);
@@ -319,6 +323,8 @@ pub(crate) unsafe fn discard(p: *mut u8, len: usize) {
         return;
     }
     let q = p.with_addr(start);
+    #[cfg(target_os = "linux")]
+    let _ = usage;
     #[cfg(target_os = "linux")]
     // SAFETY: whole pages inside the reservation that nothing uses any more (this function's contract). Advice
     // only: if it fails the pages stay resident and nothing else changes.
@@ -326,46 +332,14 @@ pub(crate) unsafe fn discard(p: *mut u8, len: usize) {
         libc::madvise(q.cast(), end - start, libc::MADV_DONTNEED)
     };
     #[cfg(not(target_os = "linux"))]
-    decommit(q, end - start);
-}
-
-/// Returns whole pages inside a dead carve to the system while keeping them writable for slab reuse.
-/// Unlike `discard`, this does not retire the addresses. Partial boundary pages may contain live neighbours.
-///
-/// # Safety
-/// The range belongs to a reservation chunk and nothing may use its contents until the slab is reused.
-#[cfg(unix)]
-pub(crate) unsafe fn reclaim(p: *mut u8, len: usize) {
-    let page = page_size();
-    let start = p.addr().next_multiple_of(page);
-    let end = (p.addr() + len) & !(page - 1);
-    if end <= start {
-        return;
-    }
-    let q = p.with_addr(start);
-    #[cfg(target_os = "linux")]
-    // SAFETY: whole pages wholly inside the dead carve. MADV_DONTNEED preserves write permissions.
-    unsafe {
-        libc::madvise(q.cast(), end - start, libc::MADV_DONTNEED)
-    };
-    #[cfg(not(target_os = "linux"))]
-    {
-        // SAFETY: replace only whole dead pages, preserving their reservation and write permissions. On macOS
-        // MADV_FREE leaves pages in the physical footprint until pressure; a fresh mapping releases them now.
-        let mapped = unsafe {
-            libc::mmap(
-                q.cast(),
-                end - start,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | libc::MAP_FIXED,
-                -1,
-                0,
-            )
-        };
-        if mapped == libc::MAP_FAILED {
-            fail("could not reclaim arena pages");
-        }
-    }
+    decommit(
+        q,
+        end - start,
+        match usage {
+            PageUse::Retired => libc::PROT_NONE,
+            PageUse::Reusable => libc::PROT_READ | libc::PROT_WRITE,
+        },
+    );
 }
 
 /// Bytes of the reservation handed out as chunks and not released.

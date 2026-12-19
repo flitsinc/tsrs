@@ -380,10 +380,16 @@ fn long_lived_regions_in_large_slabs_do_not_keep_freed_slabs() {
 /// writable mapping needed when a cached slab is reused. Drop on another thread, as a snapshot often does.
 #[cfg(all(compressed_ptrs, unix))]
 #[test]
+#[cfg_attr(miri, ignore = "uses a child process and measures resident memory")]
 fn freed_carve_pages_are_reclaimed_without_harming_live_neighbours() {
     use tsrs_core::arena::Region;
-    if std::env::var_os("TSRS_ARENA_POISON").is_some_and(|v| v == "1") {
-        return; // Poison mode deliberately keeps freed memory mapped and filled.
+    // The slab cache is shared. A parallel test could take the slab before this thread reuses it.
+    if std::env::var_os("TSRS_ARENA_POISON").is_some_and(|v| v == "1")
+        || !crate::isolated::in_child(
+            "arena_test::freed_carve_pages_are_reclaimed_without_harming_live_neighbours",
+        )
+    {
+        return;
     }
     std::thread::spawn(|| {
         let page = tsrs_core::reserve::page_size();
@@ -434,6 +440,7 @@ fn freed_carve_pages_are_reclaimed_without_harming_live_neighbours() {
 
 #[cfg(all(compressed_ptrs, unix))]
 #[test]
+#[cfg_attr(miri, ignore = "measures resident memory")]
 fn every_chunk_of_a_freed_region_is_reclaimed() {
     use tsrs_core::arena::Region;
     if std::env::var_os("TSRS_ARENA_POISON").is_some_and(|v| v == "1") {

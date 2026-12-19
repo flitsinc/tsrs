@@ -1142,9 +1142,8 @@ impl ExtendedConfigCacheTrait for ConfigFileRegistryBuilder {
             .filter(|extended_path| !resolution_stack.contains(extended_path))
             .collect();
         if !self.extended_config_cache.try_add_owner_to_all(&extended_paths, self.snapshot_id) {
-            entry = self
-                .extended_config_cache
-                .parse_and_acquire(path, self.snapshot_id, &args, &entry);
+            entry =
+                self.extended_config_cache.parse_and_acquire(path, self.snapshot_id, &args, &entry);
         }
         // Pin this exact generation before releasing the Arc returned by the cache. Another snapshot builder
         // can replace the cache's value immediately; its owner set only retains the latest generation.
