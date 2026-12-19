@@ -1325,8 +1325,7 @@ impl RegExpParser {
             name,
             NON_BINARY_UNICODE_PROPERTIES.iter().map(|&(k, _)| k),
         )
-        .map(std::string::ToString::to_string)
-        .unwrap_or_default()
+        .map_or_default(std::string::ToString::to_string)
     }
 
     fn get_spelling_suggestion_for_unicode_property_value(
@@ -1339,8 +1338,7 @@ impl RegExpParser {
             return String::new();
         };
         tsrs_core::get_spelling_suggestion_for_strings(value, values.iter().copied())
-            .map(std::string::ToString::to_string)
-            .unwrap_or_default()
+            .map_or_default(std::string::ToString::to_string)
     }
 
     fn get_spelling_suggestion_for_unicode_property_name_or_value(name: &str) -> String {
@@ -1352,8 +1350,7 @@ impl RegExpParser {
                 .chain(BINARY_UNICODE_PROPERTIES.iter().copied())
                 .chain(BINARY_UNICODE_PROPERTIES_OF_STRINGS.iter().copied()),
         )
-        .map(std::string::ToString::to_string)
-        .unwrap_or_default()
+        .map_or_default(std::string::ToString::to_string)
     }
 
     fn scan_word_characters(&mut self) -> &'static str {
@@ -1382,18 +1379,17 @@ impl RegExpParser {
                 return Cow::Owned(stringutil::encode_js_string_rune(low));
             }
             let (ch, size) = decode_rune(&text.as_bytes()[self.pos() as usize..]);
-            // A real U+FFFD decodes with size 3; only size 1 means invalid UTF-8.
+            // utf8.RuneError is U+FFFD. A real U+FFFD decodes with size 3; only size 1
+            // means the input byte was not valid UTF-8 (see utf8.DecodeRune).
             if size == 0 {
                 return Cow::Borrowed("");
             }
             if ch == RUNE_ERROR && size == 1 {
                 // Not a valid rune; consume one raw byte.
                 self.inc_pos(1);
-                let p = (self.pos() - 1) as usize;
-                return match text.get(p..p + 1) {
-                    Some(s) => Cow::Borrowed(s),
-                    None => Cow::Owned(rune_string(RUNE_ERROR)),
-                };
+                // Go `string(byte)`. Unreachable in tsrs: source text is valid UTF-8 (invalid
+                // bytes are read as U+FFFD), so `decode_rune` never reports size 1 here.
+                return Cow::Owned(rune_string(u32::from(self.text_byte(self.pos() - 1))));
             }
             if ch >= 0x10000 {
                 // Non-BMP character: emit the high surrogate first WITHOUT advancing.
@@ -1458,8 +1454,7 @@ impl RegExpParser {
                         reference.name,
                         self.group_specifiers_order.iter().copied(),
                     )
-                    .map(std::string::ToString::to_string)
-                    .unwrap_or_default();
+                    .map_or_default(std::string::ToString::to_string);
                     if !suggestion.is_empty() {
                         self.error(
                             &diagnostics::DID_YOU_MEAN_0,

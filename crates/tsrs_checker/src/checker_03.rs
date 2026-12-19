@@ -380,8 +380,10 @@ impl Checker {
                 result
                     .object_flags
                     .set(result.object_flags.get_lazy() | ObjectFlags::MembersResolved);
-                result.as_object_type().set_members(resolved.members(self));
-                result.as_object_type().set_properties(resolved.properties(self));
+                let members = self.get_members(t);
+                result.as_object_type().set_members(members);
+                let properties = self.get_properties(t);
+                result.as_object_type().set_properties(properties);
                 return result;
             }
         } else if t.flags().intersects(TypeFlags::Intersection) {
@@ -471,8 +473,7 @@ impl Checker {
                         let mut missed_properties = not_implemented_info
                             .as_ref()
                             .and_then(|m| m.get(&derived_class_decl))
-                            .map(|info| info.missed_properties.clone())
-                            .unwrap_or_default();
+                            .map_or_default(|info| info.missed_properties.clone());
                         missed_properties.push(self.symbol_to_string(base_property));
                         let map = not_implemented_info.get_or_insert_with(Default::default);
                         map.insert(
@@ -1285,6 +1286,10 @@ impl Checker {
             // run subsequent checks only if first set succeeded
             if self.check_inherited_properties_are_identical(t, error_node) {
                 for &base_type in self.get_base_types(t) {
+                    let mut message = &diagnostics::INTERFACE_0_INCORRECTLY_EXTENDS_INTERFACE_1;
+                    if base_type.flags().intersects(TypeFlags::TypeParameter) {
+                        message = &diagnostics::INTERFACE_0_CANNOT_EXTEND_TYPE_PARAMETER_1;
+                    }
                     let base_with_this = self.get_type_with_this_argument(
                         base_type,
                         t.as_interface_type().this_type.get(),
@@ -1294,7 +1299,7 @@ impl Checker {
                         type_with_this,
                         base_with_this,
                         error_node,
-                        Some(&diagnostics::INTERFACE_0_INCORRECTLY_EXTENDS_INTERFACE_1),
+                        Some(message),
                     );
                 }
                 self.check_index_constraints(t, symbol /*isStaticIndex*/, false);

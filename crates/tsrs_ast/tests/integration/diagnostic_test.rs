@@ -6,6 +6,33 @@ use tsrs_diagnostics::Category;
 use tsrs_ast::diagnostic::*;
 
 #[test]
+fn partial_check_keeps_both_repeated_diagnostics_at_the_same_location() {
+    let f = tsrs_ast::NodeFactory::default();
+    let file = f
+        .new_source_file(
+            tsrs_ast::SourceFileParseOptions {
+                file_name: "/a.ts".to_string(),
+                ..Default::default()
+            },
+            "x",
+            f.new_node_list(vec![]),
+            f.new_token(tsrs_ast::Kind::EndOfFile),
+        )
+        .as_source_file_p();
+    let mut collection = DiagnosticsCollection::default();
+    let message = &diagnostics::CANNOT_FIND_NAME_0;
+    let loc = TextRange::new(0, 1);
+    for arg in ["x", "y", "stale"] {
+        collection.add(new_diagnostic(Some(file), loc, message, &[&arg]));
+    }
+    collection.begin_file_piece(file, None);
+    let first = collection.add_new(Some(file), loc, message, &[&"x"]);
+    let second = collection.add_new(Some(file), loc, message, &[&"y"]);
+    assert_eq!(collection.finish_file_piece(file), [first, second]);
+    assert_eq!(collection.count(), 3);
+}
+
+#[test]
 fn duplicate_diagnostics_do_not_consume_arena_storage() {
     let region = tsrs_core::arena::Region::new(64 << 10);
     let _route = region.route_diagnostics();

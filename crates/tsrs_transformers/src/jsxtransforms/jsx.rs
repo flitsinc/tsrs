@@ -721,15 +721,12 @@ impl JSXTransformer {
 
 // jsx.go:481
 fn has_proto(obj: P<Node>) -> bool {
-    if obj.properties().iter().any(|p| {
+    obj.properties().iter().any(|p| {
         let p = *p;
         ast::is_property_assignment(p)
             && (ast::is_string_literal(p.name().unwrap()) || ast::is_identifier(p.name().unwrap()))
             && p.name().unwrap().text() == "__proto__"
-    }) {
-        return true;
-    }
-    false
+    })
 }
 
 impl JSXTransformer {
@@ -1122,7 +1119,7 @@ impl JSXTransformer {
 fn add_line_of_jsx_text(b: &mut String, trimmed_line: &str, is_initial: bool) {
     // We do not escape the string here as that is handled by the printer
     // when it emits the literal. We do, however, need to decode JSX entities.
-    let decoded = decode_entities(trimmed_line);
+    let decoded = decode_entities(&stringutil::encode_js_string(trimmed_line));
     if !is_initial {
         b.push(' ');
     }

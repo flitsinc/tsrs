@@ -92,6 +92,18 @@ impl Checker {
     clippy::redundant_pub_crate,
     reason = "Only the public API is re-exported; implementation helpers remain crate-private."
 )]
+pub(crate) fn get_last_identifier_of_entity_name(name: P<Node>) -> P<Node> {
+    if ast::is_qualified_name(name) {
+        return name.as_qualified_name().right;
+    }
+    name
+}
+
+// grammarchecks.go:65
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "Only the public API is re-exported; implementation helpers remain crate-private."
+)]
 pub(crate) fn get_identifier_from_entity_name_expression(node: P<Node>) -> Option<P<Node>> {
     match node.kind() {
         Kind::Identifier => Some(node),
@@ -772,6 +784,13 @@ impl Checker {
                                 modifier,
                                 &diagnostics::X_0_MODIFIER_ALREADY_SEEN,
                                 &[&"declare"],
+                            );
+                        } else if flags.intersects(ModifierFlags::Abstract) && modifier_not_reparsed
+                        {
+                            return self.grammar_error_on_node(
+                                modifier,
+                                &diagnostics::X_0_MODIFIER_MUST_PRECEDE_1_MODIFIER,
+                                &[&"declare", &"abstract"],
                             );
                         } else if flags.intersects(ModifierFlags::Async) {
                             return self.grammar_error_on_node(
@@ -1855,7 +1874,6 @@ impl Checker {
             let current_kind: DeclarationMeaning = match prop.kind() {
                 Kind::ShorthandPropertyAssignment | Kind::PropertyAssignment => {
                     let common_prop = if prop.kind() == Kind::ShorthandPropertyAssignment {
-                        prop.class_like_data();
                         &prop.as_shorthand_property_assignment().named_member_base
                     } else {
                         &prop.as_property_assignment().named_member_base
@@ -3261,13 +3279,8 @@ impl Checker {
         file: P<SourceFile>,
     ) -> bool {
         file.statements.nodes().iter().any(|&decl| {
-            if (ast::is_declaration_node(decl) || decl.kind() == Kind::VariableStatement)
+            (ast::is_declaration_node(decl) || decl.kind() == Kind::VariableStatement)
                 && self.check_grammar_top_level_element_for_required_declare_modifier(decl)
-            {
-                return true;
-            }
-
-            false
         })
     }
 

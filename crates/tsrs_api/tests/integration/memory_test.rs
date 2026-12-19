@@ -13,7 +13,7 @@ fn arr(v: &Value) -> &Vec<Value> {
     }
 }
 
-fn create_program(s: &tsrs_api::Session, roots: &[String], options: &str) -> (u64, String) {
+fn create_program(s: &tsrs_api::Session, roots: &[String], options: &str) -> (u64, u64) {
     let roots: Vec<String> = roots.iter().map(|r| quote(r)).collect();
     let r = call(
         s,
@@ -27,7 +27,7 @@ fn create_program(s: &tsrs_api::Session, roots: &[String], options: &str) -> (u6
         Value::Number(n) => *n as u64,
         v => panic!("{v:?}"),
     };
-    (snapshot, project_handle(&r))
+    (snapshot, project_handle(s, snapshot, str_of(get(&r, "operation.createdPrograms.0"))))
 }
 
 /// Program, checker and emit allocations are owned by the snapshot's regions: creating, checking, emitting

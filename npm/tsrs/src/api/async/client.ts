@@ -67,7 +67,8 @@ class RpcClient {
     private connected = false;
     private closed = false;
     private connecting: Promise<void> | undefined;
-    // tsrs: connection loss rejects queued, in-flight and later requests with one error.
+    // tsrs patch (npm/sdk/patches/async-client-connection-loss.patch): set once the server process or connection
+    // goes away without close(); every pending and later request rejects with it instead of never settling.
     private failure: Error | undefined;
     private timing: TimingCollector | undefined;
     private timingDump: TimingDump | undefined;
@@ -111,7 +112,7 @@ class RpcClient {
         const { spawn } = nodeProcess().getBuiltinModule("node:child_process");
 
         return new Promise((resolve, reject) => {
-            const args = getAPIProcessArgs(options, true);
+            const args = getAPIProcessArgs(options, /*async*/ true);
             const fsConfiguration = configureFileSystemCallbacks(options.fs);
 
             if (fsConfiguration.arguments.length > 0) {
@@ -124,7 +125,7 @@ class RpcClient {
             });
 
             this.process.once("error", error => {
-                reject(new Error(`Failed to start tsgo process: ${error.message}`));
+                reject(new Error(`Failed to start tsc process: ${error.message}`));
             });
 
             this.process.once("spawn", () => {
@@ -135,7 +136,7 @@ class RpcClient {
             this.connection = this.jsonrpc!.createStreamConnection(this.process.stdout!, this.process.stdin!);
             this.registerFSCallbacks(this.connection, options.fs, fsConfiguration);
             const child = this.process;
-            this.connection.onError(([error]) => this.fail(`writing to the server failed: ${error.message}`));
+            child.stdin!.on("error", error => this.fail(`writing to the server failed: ${error.message}`));
             child.once("exit", (code, signal) => this.fail(signal ? `server process exited with signal ${signal}` : `server process exited with code ${code}`));
             this.connection.onClose(() => this.fail(child.signalCode ? `server process exited with signal ${child.signalCode}` : child.exitCode !== null ? `server process exited with code ${child.exitCode}` : "server closed the connection"));
             this.connection.listen();
@@ -262,7 +263,7 @@ class RpcClient {
             method: requestType.method,
             roundTripMs,
             bytesSent,
-            bytesReceived: result === undefined || result === null
+            bytesReceived: result == undefined
                 ? 0
                 : Buffer.byteLength(JSON.stringify(result), "utf-8"),
         });
@@ -335,6 +336,10 @@ class RpcClient {
         }
     }
 
+    /**
+     * tsrs patch: the server went away while the client was open. Reject queued requests now and dispose the
+     * connection, which rejects in-flight ones (mapped to the same error in doBatch); apiRequest rejects new ones.
+     */
     private fail(detail: string): void {
         if (this.closed || this.failure) return;
         this.failure = new Error(`API server connection lost: ${detail}`);
@@ -424,7 +429,7 @@ class RpcClient {
         if (this.connected && this.connection) {
             // Keep the server's collection in sync so combined totals stay meaningful.
             const requestType = this.requestType<unknown, void>("resetServerTiming");
-            await this.connection.sendRequest(requestType, undefined);
+            await this.connection.sendRequest(requestType, /*params*/ undefined);
         }
     }
 
@@ -435,7 +440,7 @@ class RpcClient {
         // Fetch the server's own timing collection via a dedicated request. This
         // bypasses the client-side collector so the query does not pollute it.
         const requestType = this.requestType<unknown, ServerTimingInfo>("getServerTiming");
-        return this.connection.sendRequest(requestType, undefined);
+        return this.connection.sendRequest(requestType, /*params*/ undefined);
     }
 
     close(): Promise<void> {

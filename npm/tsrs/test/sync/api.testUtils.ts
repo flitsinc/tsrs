@@ -4,9 +4,8 @@ import {
 } from "tsrs/sync";
 import { fileURLToPath } from "node:url";
 import { createVirtualFileSystem } from "../testUtils.ts";
-import { withWasm } from "../wasm.ts";
 
-export const API = process.env.TS_API_TEST_WASM ? withWasm(NativeAPI) : NativeAPI;
+export const API = NativeAPI;
 export type API<FromLSP extends boolean = false> = NativeAPI<FromLSP>;
 
 export const defaultFiles = {

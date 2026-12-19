@@ -543,7 +543,10 @@ pub fn get_documentation_from_declaration(
                         write_optional_entity_name(&mut b, tag.name());
                     }
                     Kind::JSDocAugmentsTag => {
-                        write_optional_entity_name(&mut b, Some(tag.class_name()));
+                        write_optional_entity_name(
+                            &mut b,
+                            Some(tag.class_name().as_type_reference_node().type_name),
+                        );
                     }
                     Kind::JSDocTemplateTag => {
                         for (i, &tp) in tag.type_parameters().iter().enumerate() {
@@ -1041,10 +1044,10 @@ impl QuickInfoWriter {
                     );
                 }
                 self.dpw.write_punctuation("[");
-                for (index, info) in
-                    c.get_index_infos_of_index_symbol_exported(symbol).iter().enumerate()
+                for (i, info) in
+                    c.get_index_infos_of_index_symbol_exported(symbol).into_iter().enumerate()
                 {
-                    if index != 0 {
+                    if i != 0 {
                         self.dpw.write_punctuation(" | ");
                     }
                     self.write_type_classified(c, info.key_type(), container, TYPE_FORMAT_FLAGS);

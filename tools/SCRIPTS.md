@@ -87,13 +87,12 @@ Seeded fuzz and mutation generators use a deterministic JavaScript PRNG, so a se
 | `vp run gen:codec-probe` | `bash crates/tsrs_api_codec/gen/goprobe.sh` |
 | `vp run gen:api-probe` | `bash crates/tsrs_api/src/checker/testdata/go_probe/regen.sh` |
 | `vp run gen:diagnostics` | `node tools/gen-diagnostics/gen.mjs` |
-| Included by `vp run gen` | `node tools/gen-diagnostics/gen-locales.mjs` (copies the pinned upstream locale catalogs and archives) |
 | `vp run gen:libs` | `node tools/gen-libs/gen.mjs` |
 | `vp run gen:lsproto` | `node tools/gen-lsproto/generate.mts` |
 | `vp run gen:lsproto-model` | `node tools/gen-lsproto/fetchModel.mts` |
+| `vp run gen:contentmapper` | `node tools/gen-contentmapper/gen.mjs` |
 | `vp run gen:tsoptions` | `node tools/gen-tsoptions/gen_decls.mjs` |
 | `vp run gen:tsconfig-tests` | `node tools/gen-tsoptions/gen_tsconfig_tests.mjs` |
-| `vp run gen:signatures` | `node tools/sigs-from-rust.mjs` |
 
 ## localization
 
@@ -192,6 +191,7 @@ Seeded fuzz and mutation generators use a deterministic JavaScript PRNG, so a se
 | Root command | Entry point |
 | --- | --- |
 | `vp run fuzz:parser` | `node tools/fuzz/parser.mjs` |
+| `vp run fuzz:member-layout` | `node tools/fuzz/member-layout.mjs` |
 
 ## mutate
 

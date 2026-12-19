@@ -1,5 +1,5 @@
-use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
+use std::sync::OnceLock;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tsrs_ast::{
@@ -21,6 +21,7 @@ use crate::definition::lsp_range_contains;
 use crate::findallreferences::{
     EntryKind, ReferenceEntry, SymbolAndEntriesData, SymbolEntryTransformOptions,
 };
+use crate::host::WorkspaceFolder;
 use crate::languageservice::LanguageService;
 use crate::lsconv;
 use crate::spanmap::Feature;
@@ -622,18 +623,28 @@ impl LanguageService {
         let mut container_name = get_call_hierarchy_item_container_name(program, node);
         if ast::is_source_file(node) {
             let directory = tspath::get_directory_path(source_file.original_file_name());
-            container_name.clone_from(&directory);
-            let folders = self.host.get_workspace_folders();
-            let options = ComparePathsOptions {
-                current_directory: String::new(),
-                use_case_sensitive_file_names: self.use_case_sensitive_file_names(),
-            };
-            if let Some(folder) = get_containing_workspace_folder(&directory, folders, &options) {
+            let use_case_sensitive_file_names = self.use_case_sensitive_file_names();
+            let workspace_folders = self.host.get_workspace_folders();
+            let containing_folder = get_containing_workspace_folder(
+                &directory,
+                workspace_folders,
+                use_case_sensitive_file_names,
+            );
+            if let Some(containing_folder) = containing_folder {
+                let relative_path = tspath::relative_file_path_from_directory(
+                    &containing_folder.path,
+                    &directory,
+                    use_case_sensitive_file_names,
+                )
+                .unwrap_or_default();
                 container_name =
-                    tspath::get_relative_path_from_directory(&folder.path, &directory, &options);
-                if folders.len() > 1 && !folder.name.is_empty() {
-                    container_name = format!("{}/{container_name}", folder.name);
-                }
+                    if workspace_folders.len() > 1 && !containing_folder.name.is_empty() {
+                        format!("{}/{relative_path}", containing_folder.name)
+                    } else {
+                        relative_path.to_string()
+                    };
+            } else {
+                container_name = directory;
             }
         }
 
@@ -683,35 +694,40 @@ impl LanguageService {
     }
 }
 
-// callhierarchy.go:533
-fn get_containing_workspace_folder<'a>(
+// callhierarchy.go:549
+pub fn get_containing_workspace_folder<'a>(
     directory: &str,
-    folders: &'a [crate::host::WorkspaceFolder],
-    options: &ComparePathsOptions,
-) -> Option<&'a crate::host::WorkspaceFolder> {
-    let mut containing: Option<&crate::host::WorkspaceFolder> = None;
-    for folder in folders {
-        let parent;
-        let search_directory = if tspath::compare_paths(&folder.path, directory, options).is_eq() {
-            parent = tspath::get_directory_path(directory);
-            &parent
-        } else {
-            directory
-        };
-        if !tspath::contains_path(&folder.path, search_directory, options) {
+    workspace_folders: &'a [WorkspaceFolder],
+    use_case_sensitive_file_names: bool,
+) -> Option<&'a WorkspaceFolder> {
+    let compare_options =
+        ComparePathsOptions { use_case_sensitive_file_names, ..Default::default() };
+    let contains_path = |parent: &str, child: &str| {
+        tspath::relative_file_path_from_directory(parent, child, use_case_sensitive_file_names)
+            .is_some()
+    };
+    let mut containing_folder: Option<&WorkspaceFolder> = None;
+    for folder in workspace_folders {
+        let mut search_directory = std::borrow::Cow::Borrowed(directory);
+        // Like workspace.asRelativePath, resolve a workspace directory through its parent.
+        if tspath::compare_paths(&folder.path, directory, &compare_options).is_eq() {
+            search_directory = tspath::get_directory_path_cow(directory);
+        }
+        if !contains_path(&folder.path, &search_directory) {
             continue;
         }
-        if let Some(previous) = containing
-            && (tspath::compare_paths(&previous.path, &folder.path, options).is_eq()
-                || !tspath::contains_path(&previous.path, &folder.path, options))
+        if let Some(containing) = containing_folder
+            && (tspath::compare_paths(&containing.path, &folder.path, &compare_options).is_eq()
+                || !contains_path(&containing.path, &folder.path))
         {
             continue;
         }
-        containing = Some(folder);
+        containing_folder = Some(folder);
     }
-    containing
+    containing_folder
 }
 
+// callhierarchy.go:572
 struct CallSite {
     declaration: P<Node>,
     text_range: TextRange,
@@ -789,17 +805,17 @@ impl LanguageService {
     }
 }
 
-// Go caches the source file, URI and position with `sync.Once`s.
+// Go caches the source file, URI and position with `sync.Once`s; the searches of other projects read them on their threads.
 // callhierarchy.go:593
 pub struct IncomingEntry<'a> {
     ls: &'a LanguageService,
     node: P<Node>,
 
-    source_file: OnceCell<P<SourceFile>>,
+    source_file: OnceLock<P<SourceFile>>,
 
-    document_uri: OnceCell<lsproto::DocumentUri>,
+    document_uri: OnceLock<lsproto::DocumentUri>,
 
-    position: OnceCell<lsproto::Position>,
+    position: OnceLock<lsproto::Position>,
 }
 
 impl IncomingEntry<'_> {
@@ -870,9 +886,9 @@ impl LanguageService {
         let incoming_entry = IncomingEntry {
             ls: self,
             node: location,
-            source_file: OnceCell::new(),
-            document_uri: OnceCell::new(),
-            position: OnceCell::new(),
+            source_file: OnceLock::new(),
+            document_uri: OnceLock::new(),
+            position: OnceLock::new(),
         };
 
         let mut result = self.handle_cross_project(

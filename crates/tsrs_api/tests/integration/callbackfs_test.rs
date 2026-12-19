@@ -112,7 +112,11 @@ fn program_reads_through_client_callbacks() {
         ),
     );
     let snap = json::marshal(get(&r, "snapshot")).unwrap();
-    let project = project_handle(&r);
+    let project = project_handle(
+        &s,
+        num_of(get(&r, "snapshot")),
+        str_of(get(&r, "operation.createdPrograms.0")),
+    );
     let names = json::marshal(&call(
         &s,
         "getSourceFileNames",

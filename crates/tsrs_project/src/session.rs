@@ -20,7 +20,7 @@ use tsrs_vfs::FS;
 use crate::ata;
 use crate::background::{Queue, Timer, after_func, new_queue};
 use crate::checkerpool::CheckerPoolOptions;
-use crate::client::Client;
+use crate::client::{Client, ContentMapperSelector, content_mapper_extension_pattern};
 use crate::configfileregistry::ConfigFileEntry;
 use crate::dirty::Shared;
 use crate::filechange::{FileChange, FileChangeKind, FileChangeSummary, merge_file_change_summary};
@@ -53,6 +53,7 @@ pub enum UpdateReason {
     RequestedLanguageServiceProjectDirty,
     RequestedLoadProjectTree,
     RequestedLanguageServiceWithAutoImports,
+    // Unloads unused configured projects and cleans the file cache.
     IdleCleanDiskCache,
     DidChangeConfigFile,
     DidChangeContentMapperContributions,
@@ -92,6 +93,7 @@ pub struct SessionOptions {
     // RunExternalCode allows configured content mappers to run their (external) processes,
     // gated on workspace trust by the client. It corresponds to the --runExternalCode CLI flag.
     pub run_external_code: bool,
+    // `None` (Go nil) allows content mapper packages from anywhere; the language server always passes a list.
     pub initial_workspace_roots: Option<Vec<String>>,
     pub initial_workspace_folders: Vec<tsrs_ls::WorkspaceFolder>,
     pub debounce_delay: Duration,
@@ -178,7 +180,7 @@ pub struct Session {
     // contentMapperRegistrationMu serializes updates and the snapshot ID keeps a stale task from
     // overwriting a newer snapshot's registration.
     // Go: contentMapperRegistrationMu + registeredContentMapperExtensions + registeredContentMapperSnapshotID.
-    content_mapper_registration: Mutex<(Option<Vec<String>>, u64)>,
+    content_mapper_registration: Mutex<(Option<Vec<ContentMapperSelector>>, u64)>,
 
     // read-only after initialization
     initial_user_preferences: Mutex<UserPreferences>,
@@ -189,7 +191,7 @@ pub struct Session {
 
     // snapshot is the current immutable state of all projects.
     snapshot: RwLock<Option<Arc<Snapshot>>>,
-    snapshot_update_mu: Mutex<()>,
+    pub snapshot_update_mu: Mutex<()>,
 
     // scheduledSnapshotUpdateCancel is the cancelation function for a scheduled
     // snapshot update. Snapshot updates are scheduled and debounced after file closes.
@@ -217,9 +219,9 @@ pub struct Session {
     // requests, and when the session closes.
     warm_auto_import_cancel: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 
-    // idleCacheCleanTimer is a resettable timer for scheduling idle disk
-    // cache cleans. The timer resets on any file event (open, close,
-    // change, save, watch) and fires after 30 seconds of inactivity.
+    // idleCacheCleanTimer is a resettable timer for unloading unused projects
+    // and cleaning the file cache. The timer resets on any file event (open,
+    // close, change, save, watch) and fires after 30 seconds of inactivity.
     idle_cache_clean: Mutex<IdleCacheCleanState>,
     idle_cache_clean_done: Condvar,
 
@@ -259,6 +261,7 @@ pub(crate) fn new_content_mapper_host(init: &SessionInit) -> Option<Arc<dyn cont
         diagnostic_locale = client.get_locale();
     }
     Some(contentmapper::new_host_with_options(
+        &init.background_ctx,
         Arc::clone(spawner),
         diagnostic_locale,
         contentmapper::HostOptions { logger: init.content_mapper_logger.clone() },
@@ -279,8 +282,7 @@ pub fn new_session(init: &SessionInit) -> Arc<Session> {
     let content_mapper_timings = snapshot_host
         .content_mapper_host
         .as_ref()
-        .map(|content_mapper_host| content_mapper_host.timings())
-        .unwrap_or_default();
+        .map_or_default(|content_mapper_host| content_mapper_host.timings());
     Arc::new_cyclic(|self_ref| Session {
         content_mapper_timings: Mutex::new(content_mapper_timings),
         options: Arc::clone(&init.options),
@@ -416,7 +418,7 @@ impl Session {
         self.cancel_warm_auto_import_cache();
         self.schedule_idle_cache_clean();
         self.cancel_scheduled_snapshot_update();
-        let _update = self.snapshot_update_mu.lock().unwrap();
+        let _update = tsrs_core::runslots::blocking(|| self.snapshot_update_mu.lock().unwrap());
         let mut pending = self.pending_file_changes.lock().unwrap();
         pending.push(FileChange {
             kind: FileChangeKind::Open,
@@ -453,7 +455,7 @@ impl Session {
             return;
         }
         self.cancel_scheduled_snapshot_update();
-        let _update = self.snapshot_update_mu.lock().unwrap();
+        let _update = tsrs_core::runslots::blocking(|| self.snapshot_update_mu.lock().unwrap());
         let mut pending = self.pending_file_changes.lock().unwrap();
         let (changes, overlays) = self.flush_changes_locked(ctx, &mut pending);
         drop(pending);
@@ -569,7 +571,16 @@ impl Session {
                 let file_name = change.uri.file_name();
                 let path = (self.to_path)(&file_name).remove_trailing_directory_separator();
                 let path_str: &str = &path;
-                if content_mapper_watched_files.has(&path) {
+                let extensions: Vec<&str> =
+                    content_mapper_extensions.iter().map(std::string::String::as_str).collect();
+                if content_mapper_watched_files.has(&path)
+                    || !tspath::get_longest_extension_from_path(
+                        &file_name,
+                        &extensions,
+                        !self.fs.use_case_sensitive_file_names(),
+                    )
+                    .is_empty()
+                {
                     has_relevant_change = true;
                     continue;
                 }
@@ -589,14 +600,10 @@ impl Session {
                     } else {
                         has_relevant_change = self.fs.directory_exists(&file_name);
                     }
-                } else if let Some(i) = i {
-                    let extensions: Vec<&str> =
-                        content_mapper_extensions.iter().map(std::string::String::as_str).collect();
-                    if is_relevant_extension(&path_str[i..])
-                        || tspath::file_extension_is_one_of(path_str, &extensions)
-                    {
-                        has_relevant_change = true;
-                    }
+                } else if let Some(i) = i
+                    && is_relevant_extension(&path_str[i..])
+                {
+                    has_relevant_change = true;
                 }
             }
         }
@@ -751,7 +758,7 @@ impl Session {
                 s.logger.log("Running scheduled snapshot update");
             }
 
-            let _update = s.snapshot_update_mu.lock().unwrap();
+            let _update = tsrs_core::runslots::blocking(|| s.snapshot_update_mu.lock().unwrap());
 
             let (file_changes, overlays, ata_changes, new_config) = s.flush_changes(ctx);
             if file_changes.is_empty() && ata_changes.is_empty() && new_config.is_none() {
@@ -773,7 +780,7 @@ impl Session {
     }
 
     // session.go:639
-    fn cancel_scheduled_snapshot_update(&self) {
+    pub fn cancel_scheduled_snapshot_update(&self) {
         let mut st = self.scheduled_snapshot_update.lock().unwrap();
         if let Some(cancel) = st.cancel.take() {
             cancel.call();
@@ -824,7 +831,7 @@ impl Session {
                 }
             }
 
-            let _update = s.snapshot_update_mu.lock().unwrap();
+            let _update = tsrs_core::runslots::blocking(|| s.snapshot_update_mu.lock().unwrap());
             if s.background_ctx.is_canceled() {
                 return;
             }
@@ -917,7 +924,17 @@ impl Session {
         request: ResourceRequest,
         caller_ref: bool,
     ) -> Arc<Snapshot> {
-        let _update = self.snapshot_update_mu.lock().unwrap();
+        self.get_snapshot_with_cached_project_lookup(ctx, request, caller_ref, None)
+    }
+
+    fn get_snapshot_with_cached_project_lookup(
+        &self,
+        ctx: &Context,
+        request: ResourceRequest,
+        caller_ref: bool,
+        cached_snapshot_id: Option<u64>,
+    ) -> Arc<Snapshot> {
+        let _update = tsrs_core::runslots::blocking(|| self.snapshot_update_mu.lock().unwrap());
         self.cancel_scheduled_snapshot_update();
 
         let (file_changes, overlays, ata_changes, new_config) = self.flush_changes(ctx);
@@ -945,6 +962,14 @@ impl Session {
         // If there are no pending file changes, we can try to use the current snapshot.
         let guard = self.snapshot.read().unwrap();
         let snapshot = Arc::clone(guard.as_ref().expect("session is closed"));
+        // A cached lookup may skip a closed-file update only after pending changes have been handled with
+        // the original URI-bearing request: configuration invalidation can force fresh project discovery.
+        if cached_snapshot_id == Some(snapshot.id()) {
+            if caller_ref {
+                snapshot.ref_();
+            }
+            return snapshot;
+        }
         let mut update_reason = UpdateReason::Unknown;
         if !request.projects.is_empty() {
             update_reason = UpdateReason::RequestedLanguageServiceProjectDirty;
@@ -1062,6 +1087,39 @@ impl Session {
         // !!! TODO: sheetal:  Get other projects that contain the file with symlink
         let all_projects = snapshot.get_language_service_projects_containing_file(uri);
         Ok((project, default_ls, all_projects))
+    }
+
+    // Reuse membership only while the snapshot that produced it is current. Tree discovery and pending edits
+    // can add projects containing another declaration of a merged symbol during the same request.
+    pub fn get_projects_for_file_cached(
+        &self,
+        ctx: &Context,
+        uri: &lsproto::DocumentUri,
+        cache: &mut ProjectLookupCache,
+    ) -> Vec<Arc<dyn tsrs_ls::Project>> {
+        let cached_snapshot_id =
+            if cache.projects.contains_key(uri) { cache.snapshot_id } else { None };
+        let snapshot = self.get_snapshot_with_cached_project_lookup(
+            ctx,
+            ResourceRequest {
+                configured_project_documents: vec![uri.clone()],
+                ..Default::default()
+            },
+            false,
+            cached_snapshot_id,
+        );
+        if cache.snapshot_id == Some(snapshot.id())
+            && let Some(projects) = cache.projects.get(uri)
+        {
+            return projects.clone();
+        }
+        let projects = snapshot.get_language_service_projects_containing_file(uri);
+        if cache.snapshot_id != Some(snapshot.id()) {
+            cache.projects.clear();
+            cache.snapshot_id = Some(snapshot.id());
+        }
+        cache.projects.insert(uri.clone(), projects.clone());
+        projects
     }
 
     // session.go:1136
@@ -1195,6 +1253,30 @@ impl Session {
     // LanguageService for the default project. Use this only outside of request handling
     // (e.g. cache warming). For request handlers, use GetLanguageServiceWithAutoImports
     // with the request-level snapshot instead.
+    pub fn get_current_language_service_with_auto_imports(
+        &self,
+        ctx: &Context,
+        uri: &lsproto::DocumentUri,
+    ) -> Result<Arc<LanguageService>, lsproto::Error> {
+        let snapshot = self.get_snapshot(
+            ctx,
+            ResourceRequest {
+                documents: vec![uri.clone()],
+                auto_imports: uri.clone(),
+                ..Default::default()
+            },
+            false, /*callerRef*/
+        );
+        let Some(project) = snapshot.get_default_project(uri) else {
+            return Err(lsproto::Error::new(format!("no project found for URI {uri}")));
+        };
+        Ok(Arc::new(new_language_service(
+            ProjectID(project.id().0),
+            project.get_program().unwrap(),
+            snapshot,
+            &uri.file_name(),
+        )))
+    }
 
     // session.go:1257
     // WithLanguageServiceAndSnapshot synchronously acquires a ref'd snapshot and
@@ -1294,7 +1376,7 @@ impl Session {
         api_file_changes: &FileChangeSummary,
         api_request: Option<Arc<APISnapshotRequest>>,
     ) -> Result<Arc<Snapshot>, lsproto::Error> {
-        let _update = self.snapshot_update_mu.lock().unwrap();
+        let _update = tsrs_core::runslots::blocking(|| self.snapshot_update_mu.lock().unwrap());
         self.cancel_scheduled_snapshot_update();
 
         let (host_file_changes, overlays, ata_changes, _) = self.flush_changes(ctx);
@@ -1413,7 +1495,7 @@ impl Session {
     }
 
     // session.go:1344
-    fn update_snapshot(&self, ctx: &Context, overlays: OverlayMap, change: SnapshotChange) {
+    pub fn update_snapshot(&self, ctx: &Context, overlays: OverlayMap, change: SnapshotChange) {
         self.update_snapshot_with(ctx, overlays, change, false);
     }
 
@@ -1682,11 +1764,8 @@ impl Session {
         errors
     }
 
-    // session.go:1565
-    // updateContentMapperRegistrations computes the union of content mapper extensions across all loaded
-    // configs in the new snapshot and, when the set changes, asks the client to synchronize text documents
-    // with those extensions. This is how an otherwise unsupported file (e.g. a `.vue`) begins flowing to the server once a
-    // config that maps it is discovered.
+    // session.go:1591
+    // updateContentMapperRegistrations synchronizes selectors from loaded configs and inferred projects.
     fn update_content_mapper_registrations(
         &self,
         ctx: &Context,
@@ -1695,11 +1774,24 @@ impl Session {
         let Some(client) = &self.client else {
             return Ok(());
         };
-        let content_mappers = snapshot.config_file_registry.content_mappers();
-        let mut extensions = content_mappers.extensions.clone();
-        extensions.extend(snapshot.inferred_project_content_mapper_extensions.iter().cloned());
-        extensions.sort();
-        extensions.dedup();
+        let mut selectors = Vec::new();
+        if self.options.run_external_code {
+            let content_mappers = snapshot.config_file_registry.content_mappers();
+            selectors.reserve(
+                snapshot.inferred_project_content_mapper_extensions.len()
+                    + content_mappers.selectors.len(),
+            );
+            selectors.extend(snapshot.inferred_project_content_mapper_extensions.iter().map(
+                |extension| ContentMapperSelector {
+                    pattern: content_mapper_extension_pattern(extension),
+                    extension: extension.clone(),
+                    ..Default::default()
+                },
+            ));
+            selectors.extend(content_mappers.selectors.iter().cloned());
+            selectors.sort();
+            selectors.dedup();
+        }
 
         let mut registration = self.content_mapper_registration.lock().unwrap();
         // Background tasks may finish out of order; never let an older snapshot's task overwrite the
@@ -1707,21 +1799,18 @@ impl Session {
         if snapshot.id() <= registration.1 {
             return Ok(());
         }
-        if extensions == registration.0.clone().unwrap_or_default() {
+        if selectors == registration.0.clone().unwrap_or_default() {
             registration.1 = snapshot.id();
             return Ok(());
         }
-        // RegisterContentMapperExtensions replaces the prior registration wholesale (unregistering extensions
-        // that are no longer mapped and registering the current set), so an empty set removes the registration
-        // once the last mapping config unloads. On failure we leave the state unadvanced so the next snapshot
-        // update retries.
-        if let Err(err) = client.register_content_mapper_extensions(ctx, extensions.clone()) {
+        // Registration replaces the previous set; leave state unchanged on failure so the next update retries.
+        if let Err(err) = client.register_content_mapper_selectors(ctx, selectors.clone()) {
             if self.options.logging_enabled {
                 self.logger.log(&err.message);
             }
             return Err(err);
         }
-        registration.0 = Some(extensions);
+        registration.0 = Some(selectors);
         registration.1 = snapshot.id();
         Ok(())
     }
@@ -1907,7 +1996,7 @@ impl Session {
         self.background_cancel.call();
         self.background_queue.close();
 
-        let _update = self.snapshot_update_mu.lock().unwrap();
+        let _update = tsrs_core::runslots::blocking(|| self.snapshot_update_mu.lock().unwrap());
         let snapshot = self.snapshot.write().unwrap().take();
         if let Some(snapshot) = snapshot {
             snapshot.deref();
@@ -1916,7 +2005,7 @@ impl Session {
     }
 
     // session.go:1698
-    fn flush_changes(
+    pub fn flush_changes(
         &self,
         ctx: &Context,
     ) -> (FileChangeSummary, OverlayMap, FxHashMap<ID, Arc<ATAStateChange>>, Option<UserPreferences>)
@@ -2530,4 +2619,11 @@ impl Drop for OwnedSnapshotRef {
 
 fn tsrs_overlays(fs: &OverlayFS) -> OverlayMap {
     crate::overlayfs::LayeredFileSystem::overlays(fs)
+}
+
+/// Membership from one snapshot, owned by one request in one session. Snapshot IDs are session-local.
+#[derive(Default)]
+pub struct ProjectLookupCache {
+    snapshot_id: Option<u64>,
+    projects: FxHashMap<lsproto::DocumentUri, Vec<Arc<dyn tsrs_ls::Project>>>,
 }

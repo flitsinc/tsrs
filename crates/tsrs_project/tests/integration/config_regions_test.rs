@@ -36,8 +36,12 @@ fn changed(session: &tsrs_project::Session, path: &str, kind: lsproto::FileChang
 
 #[test]
 fn replaced_config_and_extends_generations_live_until_old_language_service_is_dropped() {
-    let (session, utils) =
-        setup(&[("/src/tsconfig.json", ROOT), ("/src/base.json", LOOSE), ("/src/index.ts", INDEX)]);
+    let (session, utils) = setup(&[
+        ("/src/tsconfig.json", ROOT),
+        ("/src/base.json", r#"{"extends":"./nested.json"}"#),
+        ("/src/nested.json", LOOSE),
+        ("/src/index.ts", INDEX),
+    ]);
     let ctx = Context::background();
     let uri = lsproto::DocumentUri("file:///src/index.ts".to_string());
     let old = session.get_language_service(&ctx, &uri).unwrap();
@@ -53,8 +57,8 @@ fn replaced_config_and_extends_generations_live_until_old_language_service_is_dr
         0
     );
 
-    utils.fs().write_file("/src/base.json", STRICT).unwrap();
-    changed(&session, "/src/base.json", lsproto::FileChangeType::CHANGED);
+    utils.fs().write_file("/src/nested.json", STRICT).unwrap();
+    changed(&session, "/src/nested.json", lsproto::FileChangeType::CHANGED);
     let new = session.get_language_service(&ctx, &uri).unwrap();
     let new_program = new.get_program();
     let new_freed = on_freed(new_program.command_line().addr());
@@ -74,6 +78,7 @@ fn replaced_config_and_extends_generations_live_until_old_language_service_is_dr
     assert!(!new_freed.load(Ordering::SeqCst));
     drop(new);
     assert!(new_freed.load(Ordering::SeqCst));
+    assert_eq!(error.file().unwrap().text(), LOOSE);
     drop(old);
     assert!(root_freed.load(Ordering::SeqCst));
     assert!(extended_freed.load(Ordering::SeqCst));

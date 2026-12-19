@@ -8,11 +8,25 @@
 //!
 //! Linux: thread-arena chunks from 2 MiB up (`alloc_chunk` with `huge`) are whole, aligned 2 MiB blocks advised
 //! with `MADV_HUGEPAGE`, so the kernel backs them with transparent huge pages where THP is `madvise` or `always`
-//! (notes/linux-x86-round.md). Region slabs are released piecemeal and keep 4 KiB pages.
+//! (notes/linux-x86-round.md). Region slabs are released piecemeal and keep 4 KiB pages, except after
+//! `advise_huge_slabs` (one-shot lint runs).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Every chunk is advised for transparent huge pages, not only `huge` ones (`advise_huge_slabs`).
+static HUGE_SLABS: AtomicBool = AtomicBool::new(false);
+
+/// From now on, advises every chunk for transparent huge pages on Linux, region slabs included.
+///
+/// For one-shot runs that keep what they parse until they exit (`tsrs --lint`): most of their memory is fresh slabs,
+/// and faulting it in 4 KiB at a time cost a small project's lint run about 12% of its CPU. Releasing part of a
+/// huge page splits it, which these runs rarely do before exit; long-lived processes keep 4 KiB slabs so that
+/// released memory goes back to the system.
+pub fn advise_huge_slabs() {
+    HUGE_SLABS.store(true, Ordering::Relaxed);
+}
 
 /// Handles count units of `1 << UNIT_SHIFT` bytes, so every `P` target is 8-aligned.
 pub(crate) const UNIT_SHIFT: u32 = 3;
@@ -35,15 +49,29 @@ pub const HUGE_CHUNK: usize = GRANULE;
 /// address costs an add, no load (a loaded base cost ~25% more instructions). 64 TiB + 4 GiB is clear of
 /// every placement seen on the supported platforms: macOS keeps 4-448 GiB for the binary, the shared cache
 /// and its malloc zones and places other mappings upward from 448 GiB; mimalloc hints from 2 to 30 TiB; Linux
-/// puts PIE binaries near 85 TiB and maps top-down below the stack (near 128 TiB). It needs a 47-bit address
-/// space (x86-64, arm64 with 48-bit VA).
+/// x86-64 puts PIE binaries near 85 TiB and maps top-down below the stack (near 128 TiB). It needs a 47-bit
+/// address space.
 ///
-/// The value is chosen for arm64 codegen: one `movz` materializes it (a single 16-bit chunk, `0x4001 << 32`),
-/// and bit 32 overlaps the offset range (`handle << 3` < 2^35), so LLVM cannot turn the add into an `orr`;
-/// `add x, base, w, uxtw #3` then folds the zero-extension and the shift of a 32-bit handle into the one
+/// Linux arm64 kernels can give a process 39 bits (512 GiB) or 42 bits (4 TiB) instead of 48, so there the range
+/// is 68-100 GiB (#1134), below every placement at any of these widths: the kernel puts PIE binaries at 2/3 of the
+/// address space (341 GiB with 39 bits, 170 TiB with 48), maps top-down below the stack, and with an unlimited stack
+/// maps bottom-up from 1/4 of it (128 GiB with 39 bits); mimalloc's hints start at 2 TiB.
+///
+/// The value is chosen for arm64 codegen: one `movz` materializes it (a single 16-bit chunk, `0x4001 << 32` or
+/// `0x11 << 32`), and bit 32 overlaps the offset range (`handle << 3` < 2^35), so LLVM cannot turn the add into an
+/// `orr`; `add x, base, w, uxtw #3` then folds the zero-extension and the shift of a 32-bit handle into the one
 /// instruction. A base with disjoint bits (`0x4000_0000_0000`) gave `mov w, w` + `orr` per dereference of a
 /// handle passed in a register.
-pub(crate) const BASE_ADDR: usize = 0x4001_0000_0000;
+pub(crate) const BASE_ADDR: usize = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    0x0011_0000_0000
+} else {
+    0x4001_0000_0000
+};
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const _: () = assert!(
+    BASE_ADDR + RESERVE <= 1 << 37,
+    "the arena must end below 128 GiB, where a 39-bit kernel starts bottom-up mappings"
+);
 
 static RESERVED: AtomicBool = AtomicBool::new(false);
 
@@ -66,6 +94,20 @@ pub struct Chunks {
 
 static CHUNKS: Mutex<Chunks> =
     Mutex::new(Chunks { next: GRANULE, free: BTreeMap::new(), live: 0, peak: GRANULE });
+
+/// Aborts on a full range, saying what fills it and how to stay within it.
+#[cold]
+fn exhausted(live: usize) -> ! {
+    eprintln!(
+        "tsrs: the arena address range is exhausted ({} MiB of the {} GiB range in use). It holds the compiler data \
+         of every project open in this process: open fewer projects at once (release API snapshots, close files) or \
+         split the work across processes. A build of tsrs with the tsrs_core/plain-ptrs feature has no such limit \
+         (it uses more memory).",
+        live >> 20,
+        RESERVE >> 30
+    );
+    std::process::abort()
+}
 
 #[cold]
 fn fail(what: &str) -> ! {
@@ -112,7 +154,7 @@ fn commit(p: *mut u8, len: usize, huge: bool) {
     // Before `mprotect`, so the range joins an advised read-write neighbour instead of splitting it again. A release
     // (`decommit`) replaces the mapping and drops the advice; the next commit of the range gives it again.
     #[cfg(target_os = "linux")]
-    if huge {
+    if huge || HUGE_SLABS.load(Ordering::Relaxed) {
         // SAFETY: `p .. p + len` lies inside the reservation. Advice only: it fails on kernels without THP and does
         // nothing where THP is `never`, and either way the chunk works with 4 KiB pages.
         unsafe { libc::madvise(p.cast(), len, libc::MADV_HUGEPAGE) };
@@ -126,14 +168,14 @@ fn commit(p: *mut u8, len: usize, huge: bool) {
 }
 
 #[cfg(unix)]
-fn decommit(p: *mut u8, len: usize) {
-    // A fixed no-access mapping over the range drops its pages (macOS and Linux) and keeps the range reserved.
+fn decommit(p: *mut u8, len: usize, protection: libc::c_int) {
+    // A fixed mapping over the range drops its pages and keeps the range reserved.
     // SAFETY: `p .. p + len` lies inside the reservation and nothing uses it any more.
     let q = unsafe {
         libc::mmap(
             p.cast(),
             len,
-            libc::PROT_NONE,
+            protection,
             libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | libc::MAP_FIXED,
             -1,
             0,
@@ -215,8 +257,9 @@ pub fn alloc_chunk(size: usize, huge: bool) -> *mut u8 {
     }
     let base = base();
     let Some(off) = c.take(size, align) else {
+        let live = c.live;
         drop(c);
-        fail("the arena address range is exhausted");
+        exhausted(live);
     };
     drop(c);
     // SAFETY: inside the reservation.
@@ -231,7 +274,7 @@ pub fn alloc_chunk(size: usize, huge: bool) -> *mut u8 {
 /// Nothing may use the chunk afterwards.
 pub unsafe fn release_chunk(p: *mut u8, size: usize) {
     let size = size.next_multiple_of(GRANULE);
-    decommit(p, size);
+    decommit(p, size, libc::PROT_NONE);
     let off = p.addr() - base().addr();
     CHUNKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).put(off, size);
 }
@@ -249,15 +292,19 @@ pub fn page_size() -> usize {
     })
 }
 
-/// Gives the memory of the whole pages inside `p .. p + len` (part of a chunk from `alloc_chunk`) back to the
-/// system without returning the range: it is never handed out again, so no later object gets the address of
-/// one that was there (a stale key in a table keyed by address stays stale). For a freed file region whose
-/// neighbours in its slab are alive (`arena::Region::retire_on_free`). Linux: `MADV_DONTNEED` (no mapping
-/// split, so no growth in the number of mappings; a stray read sees zeros). Elsewhere: a no-access mapping
-/// over the pages, as `decommit` (a stray access faults), which also takes them out of the macOS footprint at
-/// once (`MADV_FREE` only marks them reclaimable).
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+pub(crate) enum PageUse {
+    Retired,
+    Reusable,
+}
+
+/// Returns only whole pages inside a dead range, leaving live neighbours untouched. Retired addresses
+/// stay taken so a stale key in a table keyed by address stays stale. A reusable slab must remain writable
+/// when handed out again. Linux `MADV_DONTNEED` preserves write permissions without splitting mappings.
+/// Elsewhere a fresh mapping also drops the pages from the macOS footprint immediately.
 ///
-/// Bound: a discarded range stays taken, so a run uses as much of the reservation as if the memory had never
+/// Bound: a retired range stays taken, so a run uses as much of the reservation as if the memory had never
 /// been freed, which is what the batch compiler did before. The retired file regions of a `--noEmit` check
 /// hold their chunks' capacity (vscode: 408 MB for 2,337 leaves; 2.0 GB of the reservation in use at the peak
 /// with 4 checkers, with or without freeing). File regions take about a third more reservation than the bytes
@@ -267,8 +314,9 @@ pub fn page_size() -> usize {
 ///
 /// # Safety
 /// Nothing may use the memory afterwards.
+/// A reusable slab may be handed out as fresh storage once all its previous users have released it.
 #[cfg(unix)]
-pub(crate) unsafe fn discard(p: *mut u8, len: usize) {
+pub(crate) unsafe fn discard(p: *mut u8, len: usize, usage: PageUse) {
     let page = page_size();
     let start = p.addr().next_multiple_of(page);
     let end = (p.addr() + len) & !(page - 1);
@@ -276,6 +324,8 @@ pub(crate) unsafe fn discard(p: *mut u8, len: usize) {
         return;
     }
     let q = p.with_addr(start);
+    #[cfg(target_os = "linux")]
+    let _ = usage;
     #[cfg(target_os = "linux")]
     // SAFETY: whole pages inside the reservation that nothing uses any more (this function's contract). Advice
     // only: if it fails the pages stay resident and nothing else changes.
@@ -283,46 +333,14 @@ pub(crate) unsafe fn discard(p: *mut u8, len: usize) {
         libc::madvise(q.cast(), end - start, libc::MADV_DONTNEED)
     };
     #[cfg(not(target_os = "linux"))]
-    decommit(q, end - start);
-}
-
-/// Returns whole pages inside a dead carve to the system while keeping them writable for slab reuse.
-/// Unlike `discard`, this does not retire the addresses. Partial boundary pages may contain live neighbours.
-///
-/// # Safety
-/// The range belongs to a reservation chunk and nothing may use its contents until the slab is reused.
-#[cfg(unix)]
-pub(crate) unsafe fn reclaim(p: *mut u8, len: usize) {
-    let page = page_size();
-    let start = p.addr().next_multiple_of(page);
-    let end = (p.addr() + len) & !(page - 1);
-    if end <= start {
-        return;
-    }
-    let q = p.with_addr(start);
-    #[cfg(target_os = "linux")]
-    // SAFETY: whole pages wholly inside the dead carve. MADV_DONTNEED preserves write permissions.
-    unsafe {
-        libc::madvise(q.cast(), end - start, libc::MADV_DONTNEED)
-    };
-    #[cfg(not(target_os = "linux"))]
-    {
-        // SAFETY: replace only whole dead pages, preserving their reservation and write permissions. On macOS
-        // MADV_FREE leaves pages in the physical footprint until pressure; a fresh mapping releases them now.
-        let mapped = unsafe {
-            libc::mmap(
-                q.cast(),
-                end - start,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | libc::MAP_FIXED,
-                -1,
-                0,
-            )
-        };
-        if mapped == libc::MAP_FAILED {
-            fail("could not reclaim arena pages");
-        }
-    }
+    decommit(
+        q,
+        end - start,
+        match usage {
+            PageUse::Retired => libc::PROT_NONE,
+            PageUse::Reusable => libc::PROT_READ | libc::PROT_WRITE,
+        },
+    );
 }
 
 /// Bytes of the reservation handed out as chunks and not released.

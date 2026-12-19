@@ -29,7 +29,7 @@ fn program_of(snapshot: &Snapshot, project: Handle) -> CheckerResult<&'static Pr
     let proj = snapshot
         .project_collection
         .get_project_by_handle(project)
-        .ok_or_else(|| CheckerError::client(format!("project {project} not found")))?;
+        .ok_or_else(|| CheckerError::client(format!("project {} not found", project.0)))?;
     proj.get_program().ok_or_else(|| CheckerError::client("project has no program"))
 }
 
@@ -37,13 +37,12 @@ fn program_of(snapshot: &Snapshot, project: Handle) -> CheckerResult<&'static Pr
 fn language_service(
     snapshot: &Arc<Snapshot>,
     program: &'static Program,
-    project: Handle,
+    project_handle: Handle,
     active_file: &str,
 ) -> CheckerResult<tsrs_ls::LanguageService> {
-    let proj = snapshot
-        .project_collection
-        .get_project_by_handle(project)
-        .ok_or_else(|| CheckerError::client(format!("project {project} not found")))?;
+    let Some(proj) = snapshot.project_collection.get_project_by_handle(project_handle) else {
+        return Err(CheckerError::client(format!("project {} not found", project_handle.0)));
+    };
     let host: Arc<dyn tsrs_ls::Host> = Arc::<Snapshot>::clone(snapshot);
     Ok(tsrs_ls::new_language_service(LsProjectID(proj.id().0), program, host, active_file))
 }
@@ -122,7 +121,6 @@ pub fn get_completions_at_position(host: &dyn CheckerHost, p: &Params) -> Checke
     }
     let sd = snapshot_ctx(host, p)?;
     let file = p.document("file")?;
-    let file_name = file.to_file_name();
     let position = p.u32("position")?;
     let trigger = match p.raw("triggerCharacter") {
         None => None,
@@ -135,7 +133,9 @@ pub fn get_completions_at_position(host: &dyn CheckerHost, p: &Params) -> Checke
                program: &'static Program,
                ctx: &Context|
      -> CheckerResult<Result<Option<tsrs_ls::CompletionList>, tsrs_lsproto::Error>> {
-        let Some(source_file) = program.get_source_file(&file_name) else {
+        let Some(source_file) =
+            program.get_source_file(&file.to_file_name(program.get_current_directory()))
+        else {
             return Ok(Ok(None));
         };
         let ls = language_service(snapshot, program, sd.project, source_file.file_name())?;
@@ -155,7 +155,9 @@ pub fn get_completions_at_position(host: &dyn CheckerHost, p: &Params) -> Checke
                 file.display()
             )));
         }
-        let Some(source_file) = program.get_source_file(&file_name) else {
+        let Some(source_file) =
+            program.get_source_file(&file.to_file_name(program.get_current_directory()))
+        else {
             return Ok(Value::Null);
         };
         let snapshot =
@@ -262,18 +264,12 @@ pub fn get_import_adder_edits(host: &dyn CheckerHost, p: &Params) -> CheckerResu
 
     let sd = snapshot_ctx(host, p)?;
     let file = p.document("file")?;
-    let file_name = file.to_file_name();
+    let project_id = LsProjectID(sd.get_project()?.id().0);
     let mut program = sd.program()?;
+    let file_name = file.to_file_name(program.get_current_directory());
     let mut source_file = program.get_source_file(&file_name).ok_or_else(|| {
         CheckerError::client(format!("source file not found: {}", file.display()))
     })?;
-    let project = sd
-        .scope
-        .snapshot
-        .project_collection
-        .get_project_by_handle(sd.project)
-        .ok_or_else(|| CheckerError::client(format!("project {} not found", sd.project)))?;
-    let project_id = LsProjectID(project.id().0);
 
     let mut actions: Vec<Action> = Vec::new();
     actions = (p.array("actions")?).iter().try_fold(actions, |mut actions, action| {

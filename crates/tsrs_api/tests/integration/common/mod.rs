@@ -114,19 +114,33 @@ pub fn quote(s: &str) -> String {
     json::marshal_string(s)
 }
 
-/// Serialize the first project's numeric wire handle, retaining its logical ID separately for snapshot edits.
-pub fn project_handle(response: &Value) -> String {
-    let handle = get(response, "projects.0.handle");
-    assert!(matches!(handle, Value::Number(_)), "project handle must be numeric");
-    json::marshal(handle).unwrap()
+pub fn num_of(v: &Value) -> u64 {
+    match v {
+        Value::Number(n) => *n as u64,
+        _ => panic!("not a number: {v:?}"),
+    }
 }
 
-/// Node responses carry kind and path; requests use only index and exact source-file identity.
-pub fn node_request_handle(response: &str) -> String {
-    let mut parts = response.splitn(4, '.');
-    let index = parts.next().unwrap();
-    let _kind = parts.next().unwrap();
-    let file = parts.next().unwrap();
-    assert!(file.starts_with('#'));
-    format!("{index}.{file}")
+/// The lifetime handle of the project with logical ID `id` in a snapshot (Go tests:
+/// `ProjectCollection.GetProject(id).Handle()`).
+pub fn project_handle(s: &Session, snapshot: u64, id: &str) -> u64 {
+    s.snapshot_data(snapshot)
+        .unwrap()
+        .snapshot
+        .project_collection
+        .get_project(&tsrs_project::ID(id.to_string()))
+        .unwrap_or_else(|| panic!("project {id} not in snapshot {snapshot}"))
+        .handle()
+        .0
+}
+
+/// The request form (`"index.#sourceFileID"`) of a response node handle (`"index.kind.#sourceFileID.path"`), as
+/// the client builds it.
+pub fn request_handle(response_handle: &str) -> String {
+    let mut parts = response_handle.splitn(4, '.');
+    let (Some(index), Some(_kind), Some(file_key)) = (parts.next(), parts.next(), parts.next())
+    else {
+        panic!("not a response node handle: {response_handle}");
+    };
+    format!("{index}.{file_key}")
 }

@@ -39,6 +39,7 @@
         "./package.json": "./package.json",
         "./schemas/tsconfig.schema.json": "./schemas/tsconfig.schema.json",
         "./schemas/jsconfig.schema.json": "./schemas/jsconfig.schema.json",
+        "./schemas/contentmapper.schema.json": "./schemas/contentmapper.schema.json",
         ".": {
             "types": "./lib/version.d.cts",
             "default": "./lib/version.cjs"
@@ -51,17 +52,21 @@
             "@typescript/source": "./src/api/sync/api.ts",
             "default": "./dist/api/sync/api.js"
         },
+        "./sync/transport": {
+            "@typescript/source": "./src/api/sync/transport.ts",
+            "default": "./dist/api/sync/transport.js"
+        },
         "./async": {
             "@typescript/source": "./src/api/async/api.ts",
             "default": "./dist/api/async/api.js"
         },
+        "./async/transport": {
+            "@typescript/source": "./src/api/async/transport.ts",
+            "default": "./dist/api/async/transport.js"
+        },
         "./fs": {
             "@typescript/source": "./src/api/fs.ts",
             "default": "./dist/api/fs.js"
-        },
-        "./wasm": {
-            "@typescript/source": "./src/wasm/index.ts",
-            "default": "./dist/wasm/index.js"
         },
         "./path": {
             "@typescript/source": "./src/api/typedPaths.ts",

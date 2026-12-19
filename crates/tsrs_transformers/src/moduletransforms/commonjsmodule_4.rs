@@ -614,7 +614,10 @@ impl CommonJSModuleTransformer {
                     emit_context.assign_comment_and_source_map_ranges(expression, node);
                 }
 
-                expression = f.new_comma_expression(expression, n.operand.clone_node(f));
+                expression = f.new_comma_expression(
+                    expression,
+                    self.visitor().visit_node(Some(n.operand.clone_node(f))).unwrap(),
+                );
                 emit_context.assign_comment_and_source_map_ranges(expression, node);
 
                 for export_name in exported_names {
@@ -646,7 +649,7 @@ impl CommonJSModuleTransformer {
         let mut needs_rewrite = false;
         if self.compiler_options.rewrite_relative_import_extensions.is_true()
             && (!self.compiler_options.disable_dynamic_import_extension_rewriting.is_true()
-                || node.arguments().first().is_some_and(|arg| ast::is_string_literal_like(*arg)))
+                || node.arguments().first().is_some_and(|&a| ast::is_string_literal_like(a)))
             && (ast::is_import_call(node) && !node.arguments().is_empty()
                 || ast::is_in_js_file(node)
                     && ast::is_require_call(node, false /*requireStringLiteralLikeArgument*/))
@@ -731,6 +734,8 @@ impl CommonJSModuleTransformer {
                     &self.compiler_options,
                     &self.content_mapper_extension_rewrites,
                     self.use_case_sensitive_file_names,
+                    self.current_source_file.get(),
+                    self.content_mapper_extension_for_file_name.as_deref(),
                 )
             } else {
                 Some(f.new_rewrite_relative_import_extensions_helper(
@@ -851,6 +856,8 @@ impl CommonJSModuleTransformer {
                     &self.compiler_options,
                     &self.content_mapper_extension_rewrites,
                     self.use_case_sensitive_file_names,
+                    self.current_source_file.get(),
+                    self.content_mapper_extension_for_file_name.as_deref(),
                 )
                 .unwrap();
                 first_argument_changed = rewritten != first_argument;

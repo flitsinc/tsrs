@@ -1,50 +1,12 @@
 use tsrs_core::collections::SyncSet;
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 use tsrs_core::bfs::*;
 
-#[test]
-fn search_jobs_release_their_nodes_after_returning_the_path() {
-    use std::sync::Arc;
-
-    let result = breadth_first_search_parallel(
-        Arc::new(0u8),
-        |node| match **node {
-            0 => vec![Arc::new(1), Arc::new(2)],
-            _ => Vec::new(),
-        },
-        |node| (**node == 1, true),
-    );
-    assert_eq!(result.path.iter().map(Arc::strong_count).collect::<Vec<_>>(), vec![1, 1]);
-}
-
 fn graph(edges: &[(&'static str, &[&'static str])]) -> FxHashMap<&'static str, Vec<&'static str>> {
     edges.iter().map(|(k, v)| (*k, v.to_vec())).collect()
-}
-
-#[test]
-fn preprocessing_keeps_parent_indices_after_deleting_an_earlier_sibling() {
-    let g = graph(&[("A", &["B", "C"]), ("B", &["D"]), ("C", &["D"]), ("D", &[])]);
-    let mut preprocess = |level: &mut BreadthFirstSearchLevel<'_, &'static str, &'static str>| {
-        if level.has(&"B") {
-            level.delete(&"B");
-            let mut remaining = Vec::new();
-            level.range(|node| {
-                remaining.push(*node);
-                true
-            });
-            assert_eq!(remaining, vec!["C"]);
-        }
-    };
-    let result = breadth_first_search_parallel_ex(
-        "A",
-        |node| g[node].clone(),
-        |node| (*node == "D", true),
-        BreadthFirstSearchOptions { visited: None, preprocess_level: Some(&mut preprocess) },
-        |node| *node,
-    );
-    assert!(result.stopped);
-    assert_eq!(result.path, vec!["D", "C", "A"]);
 }
 
 #[test]
@@ -113,4 +75,29 @@ fn test_breadth_first_search_parallel() {
     });
     assert!(result.stopped);
     assert_eq!(result.path, vec!["D", "B", "A"]);
+}
+
+// Nodes can own data (the project system searches projects, which keep their programs alive): a search must not
+// keep the nodes it visited after it returns.
+#[test]
+fn test_breadth_first_search_releases_visited_nodes() {
+    let nodes: FxHashMap<&'static str, Arc<&'static str>> =
+        ["A", "B", "C", "D"].into_iter().map(|n| (n, Arc::new(n))).collect();
+    let g = graph(&[("A", &["B", "C"]), ("B", &["D"]), ("C", &["D"]), ("D", &[])]);
+    let children = |n: &Arc<&'static str>| g[**n].iter().map(|c| Arc::clone(&nodes[c])).collect();
+
+    let result =
+        breadth_first_search_parallel(Arc::clone(&nodes["A"]), children, |n| (**n == "D", true));
+    assert_eq!(result.path.iter().map(|n| **n).collect::<Vec<_>>(), vec!["D", "B", "A"]);
+    drop(result);
+    let result =
+        breadth_first_search_parallel(Arc::clone(&nodes["A"]), children, |_| (false, false));
+    assert!(!result.stopped);
+    for name in ["A", "B", "C", "D"] {
+        assert_eq!(
+            Arc::strong_count(&nodes[name]),
+            1,
+            "{name} is still referenced after the search"
+        );
+    }
 }

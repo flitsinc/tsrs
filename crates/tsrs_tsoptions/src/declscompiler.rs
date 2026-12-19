@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use tsrs_core::collections::OrderedMap;
 use tsrs_core::{ScriptTarget, Tristate};
 use tsrs_diagnostics as diagnostics;
 
@@ -210,8 +211,8 @@ static COMMON_OPTIONS_WITH_BUILD_ITEMS: [CommandLineOption; 29] = [
         default_value_description: DefaultValueDescription::Bool(true),
         affects_program_structure: true,
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -568,8 +569,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         transpile_option_value: Tristate::True,
         default_value_description: DefaultValueDescription::Bool(false),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -831,8 +832,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         description: Some(&diagnostics::SPECIFY_HOW_TYPE_SCRIPT_LOOKS_UP_A_FILE_FROM_A_GIVEN_MODULE_SPECIFIER),
         default_value_description: DefaultValueDescription::Message(&diagnostics::X_NODENEXT_IF_MODULE_IS_NODENEXT_NODE16_IF_MODULE_IS_NODE16_OR_NODE18_OTHERWISE_BUNDLER),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -854,8 +855,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         description: Some(&diagnostics::SPECIFY_A_SET_OF_ENTRIES_THAT_RE_MAP_IMPORTS_TO_ADDITIONAL_LOOKUP_LOCATIONS),
         transpile_option_value: Tristate::Unknown,
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -869,8 +870,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         transpile_option_value: Tristate::Unknown,
         default_value_description: DefaultValueDescription::Message(&diagnostics::COMPUTED_FROM_THE_LIST_OF_INPUT_FILES),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -881,8 +882,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         category: Some(&diagnostics::MODULES),
         description: Some(&diagnostics::SPECIFY_MULTIPLE_FOLDERS_THAT_ACT_LIKE_SLASHNODE_MODULES_SLASH_TYPES),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -894,8 +895,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         description: Some(&diagnostics::SPECIFY_TYPE_PACKAGE_NAMES_TO_BE_INCLUDED_WITHOUT_BEING_REFERENCED_IN_A_SOURCE_FILE),
         transpile_option_value: Tristate::Unknown,
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -946,8 +947,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         category: Some(&diagnostics::MODULES),
         description: Some(&diagnostics::LIST_OF_FILE_NAME_SUFFIXES_TO_SEARCH_WHEN_RESOLVING_A_MODULE),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -980,8 +981,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         description: Some(&diagnostics::DISABLE_RUNTIME_REWRITING_OF_FILE_EXTENSIONS_IN_NON_LITERAL_IMPORT_AND_REQUIRE_CALLS_WHEN_REWRITE_RELATIVE_IMPORT_EXTENSIONS_IS_ENABLED),
         default_value_description: DefaultValueDescription::Bool(false),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -992,8 +993,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         description: Some(&diagnostics::USE_THE_PACKAGE_JSON_EXPORTS_FIELD_WHEN_RESOLVING_PACKAGE_IMPORTS),
         default_value_description: DefaultValueDescription::Message(&diagnostics::X_TRUE_WHEN_MODULE_RESOLUTION_IS_NODE16_NODENEXT_OR_BUNDLER_OTHERWISE_FALSE),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -1004,8 +1005,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         description: Some(&diagnostics::USE_THE_PACKAGE_JSON_IMPORTS_FIELD_WHEN_RESOLVING_IMPORTS),
         default_value_description: DefaultValueDescription::Message(&diagnostics::X_TRUE_WHEN_MODULE_RESOLUTION_IS_NODE16_NODENEXT_OR_BUNDLER_OTHERWISE_FALSE),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -1015,8 +1016,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         category: Some(&diagnostics::MODULES),
         description: Some(&diagnostics::CONDITIONS_TO_SET_IN_ADDITION_TO_THE_RESOLVER_SPECIFIC_DEFAULTS_WHEN_RESOLVING_IMPORTS),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -1086,8 +1087,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         description: Some(&diagnostics::SPECIFY_THE_JSX_FACTORY_FUNCTION_USED_WHEN_TARGETING_REACT_JSX_EMIT_E_G_REACT_CREATE_ELEMENT_OR_H),
         default_value_description: DefaultValueDescription::Str("`React.createElement`"),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -1097,8 +1098,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         description: Some(&diagnostics::SPECIFY_THE_JSX_FRAGMENT_REFERENCE_USED_FOR_FRAGMENTS_WHEN_TARGETING_REACT_JSX_EMIT_E_G_REACT_FRAGMENT_OR_FRAGMENT),
         default_value_description: DefaultValueDescription::Str("React.Fragment"),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -1131,8 +1132,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         description: Some(&diagnostics::ENABLE_IMPORTING_FILES_WITH_ANY_EXTENSION_PROVIDED_A_DECLARATION_FILE_IS_PRESENT),
         default_value_description: DefaultValueDescription::Bool(false),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -1372,8 +1373,8 @@ static OPTIONS_FOR_COMPILER_ITEMS: [CommandLineOption; 98] = [
         category: Some(&diagnostics::LANGUAGE_AND_ENVIRONMENT),
         default_value_description: DefaultValueDescription::Message(&diagnostics::X_AUTO_COLON_TREAT_FILES_WITH_IMPORTS_EXPORTS_IMPORT_META_JSX_WITH_JSX_COLON_REACT_JSX_OR_ESM_FORMAT_WITH_MODULE_COLON_NODE16_AS_MODULES),
         affects_semantic_diagnostics: true,
-        affects_build_info: true,
         affects_emit: true,
+        affects_build_info: true,
         ..CommandLineOption::DEFAULT
     },
     CommandLineOption {
@@ -1541,8 +1542,9 @@ fn compiler_option_changes(
                         } else if option_declaration.allow_js_flag {
                             old_options.get_allow_js() != new_options.get_allow_js()
                         } else {
-                            old_options.$field != new_options.$field
-                        };
+                            option_values_differ(&old_options.$field, &new_options.$field)
+                        } || ($json == "paths"
+                            && old_options.get_paths_base_path("") != new_options.get_paths_base_path(""));
                         if changed {
                             changes.insert(affected);
                             if changes == CompilerOptionChanges::ALL {
@@ -1555,11 +1557,25 @@ fn compiler_option_changes(
         };
     }
     for_each_compiler_options_field!(compare_fields);
-    if old_options.get_paths_base_path("") != new_options.get_paths_base_path("") {
-        changes.insert(CompilerOptionChanges::SEMANTIC_DIAGNOSTICS);
-        changes.insert(CompilerOptionChanges::EMIT);
-    }
     changes
+}
+
+type PathsMap = OrderedMap<String, Option<Vec<String>>>;
+
+fn paths_value<T: std::any::Any>(value: &T) -> Option<&PathsMap> {
+    (value as &dyn std::any::Any).downcast_ref::<Option<std::sync::Arc<PathsMap>>>()?.as_deref()
+}
+
+// generate-options.ts optionValuesDiffer: value equality, with nil and empty lists distinct. `paths` keeps its key
+// order significant (Go `OrderedMap.EqualFunc`), which the map's `PartialEq` ignores.
+fn option_values_differ<T: PartialEq + std::any::Any>(old_value: &T, new_value: &T) -> bool {
+    if old_value != new_value {
+        return true;
+    }
+    match (paths_value(old_value), paths_value(new_value)) {
+        (Some(old_paths), Some(new_paths)) => !old_paths.keys().eq(new_paths.keys()),
+        _ => false,
+    }
 }
 
 fn compare_strict<T: std::any::Any>(

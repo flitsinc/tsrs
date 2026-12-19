@@ -142,11 +142,12 @@ pub struct Parser {
 
     pub(crate) current_parent: Option<P<Node>>,
     pub(crate) reparsed_clones: Vec<P<Node>>,
-    common_js_module_indicator: Option<P<Node>>,
-    jsdoc_has_common_js_construct: bool,
     // tsrs-only: the deep-clone visitor behind `add_deep_clone_reparse`, built on the file's first JSDoc clone and
     // reused for the rest (notes/perf-reparse-cloner.md).
     pub(crate) reparse_cloner: Option<ast::deepclone::ReparseCloner>,
+
+    common_js_module_indicator: Option<P<Node>>,
+    jsdoc_has_common_js_construct: bool,
 
     // tsrs-only: member lists of this declaration file are parsed lazily (`enable_lazy_dts`, tsrs_ast `lazylist`),
     // and the records of the lazy lists so far.
@@ -162,27 +163,6 @@ pub struct Parser {
 
 pub fn new_parser() -> Parser {
     new_parser_with(NodeFactory::default())
-}
-
-fn find_common_js_module_indicator(node: P<Node>) -> Option<P<Node>> {
-    if is_common_js_module_indicator(node) {
-        return Some(node);
-    }
-    let mut found = None;
-    node.for_each_child(&mut |child| {
-        found = find_common_js_module_indicator(child);
-        found.is_some()
-    });
-    found
-}
-
-fn is_common_js_module_indicator(node: P<Node>) -> bool {
-    matches!(
-        ast::get_assignment_declaration_kind(node),
-        ast::JSDeclarationKind::ModuleExports
-            | ast::JSDeclarationKind::ExportsProperty
-            | ast::JSDeclarationKind::ObjectDefinePropertyExports
-    ) || ast::is_require_call(node, false /*requireStringLiteralLikeArgument*/)
 }
 
 fn new_parser_with(factory: NodeFactory) -> Parser {
@@ -218,9 +198,9 @@ fn new_parser_with(factory: NodeFactory) -> Parser {
         reparse_list: Vec::new(),
         current_parent: None,
         reparsed_clones: Vec::new(),
+        reparse_cloner: None,
         common_js_module_indicator: None,
         jsdoc_has_common_js_construct: false,
-        reparse_cloner: None,
         lazy_dts: false,
         lazy_lists: Vec::new(),
         node_stack: Vec::new(),
@@ -230,8 +210,8 @@ fn new_parser_with(factory: NodeFactory) -> Parser {
 impl Parser {
     /// tsrs-only: puts this parser back into `new_parser`'s state, keeping its factory handle (the two shared
     /// counters) and the `JSDoc` scratch buffers, for the per-thread parser behind `parse_jsdoc_for_node`
-    /// (notes/perf-jsdoc-parser.md). Everything else starts fresh, the scanner's number caches included, so nothing
-    /// of the previous file is carried over.
+    /// (notes/perf-jsdoc-parser.md). Everything else starts fresh, so nothing of the previous file is
+    /// carried over.
     pub(crate) fn recycle(&mut self) {
         let mut fresh = new_parser_with(self.factory.clone());
         fresh.jsdoc_comments_space = std::mem::take(&mut self.jsdoc_comments_space);
@@ -251,21 +231,17 @@ impl Parser {
 pub static VIABLE_KEYWORD_SUGGESTIONS: LazyLock<Vec<&'static str>> =
     LazyLock::new(scanner::get_viable_keyword_suggestions);
 
-// MISSING_LIST_NODES is a sentinel backing array used to distinguish "missing" node lists
-// (where the expected opening token was not found) from ordinary empty node lists.
-// A `usize` static gives a unique address, aligned for `P<Node>`, for a zero-length slice.
-static MISSING_LIST_NODES_BACKING: usize = 0;
+#[repr(C)]
+struct MissingListNodes {
+    nodes: [P<Node>; 0],
+    // Nonzero storage gives the empty list a unique address, as Go's missingListNodes backing array does.
+    _identity: usize,
+}
+
+static MISSING_LIST_NODES_BACKING: MissingListNodes = MissingListNodes { nodes: [], _identity: 0 };
 
 pub fn missing_list_nodes() -> &'static [P<Node>] {
-    // SAFETY: a zero-length slice needs only a non-null pointer aligned for `P<Node>`; a `usize`
-    // static is at least as aligned as `P<Node>` (a reference, or a 4-byte handle with compressed
-    // pointers), and nothing is ever read through this slice.
-    unsafe {
-        std::slice::from_raw_parts(
-            std::ptr::from_ref::<usize>(&MISSING_LIST_NODES_BACKING).cast::<P<Node>>(),
-            0,
-        )
-    }
+    &MISSING_LIST_NODES_BACKING.nodes
 }
 
 pub fn is_missing_node_list(list: Option<P<NodeList>>) -> bool {
@@ -678,7 +654,7 @@ pub struct ParserState {
     jsdoc_has_common_js_construct: bool,
     // Rolling back a parse also discards the arena memory it allocated (notes/mem-recycle.md). Parser data that
     // `rewind` does not truncate and that can receive nodes from inside a speculation (`reparse_list`,
-    // `jsdoc_diagnostics`, the scanner's number caches) calls `tsrs_core::arena_pin`, which cancels that.
+    // `jsdoc_diagnostics`) calls `tsrs_core::arena_pin`, which cancels that.
     arena: tsrs_core::arena::Checkpoint,
 }
 
@@ -870,8 +846,10 @@ impl Parser {
         result.reparsed_clones.set(alloc_slice(&self.reparsed_clones));
         ast::set_external_module_indicator(&result, self.opts.external_module_indicator_options);
         // CommonJS constructs only make a file a module when it has no ES module syntax.
-        if result.external_module_indicator.get().is_none()
-            || result.external_module_indicator.get() == Some(result.as_node())
+        if result
+            .external_module_indicator
+            .get()
+            .is_none_or(|indicator| indicator == result.as_node())
         {
             if self.common_js_module_indicator.is_none() && self.jsdoc_has_common_js_construct {
                 // Only reparsed JSDoc clones that survive into the tree are bound.
@@ -900,7 +878,32 @@ impl Parser {
         }
         node
     }
+}
 
+fn find_common_js_module_indicator(node: P<Node>) -> Option<P<Node>> {
+    fn visit(n: P<Node>, found: &mut Option<P<Node>>) -> bool {
+        if is_common_js_module_indicator(n) {
+            *found = Some(n);
+            return true;
+        }
+        n.for_each_child(&mut |c| visit(c, found))
+    }
+    let mut found = None;
+    visit(node, &mut found);
+    found
+}
+
+fn is_common_js_module_indicator(node: P<Node>) -> bool {
+    match ast::get_assignment_declaration_kind(node) {
+        ast::JSDeclarationKind::ModuleExports
+        | ast::JSDeclarationKind::ExportsProperty
+        | ast::JSDeclarationKind::ObjectDefinePropertyExports => return true,
+        _ => {}
+    }
+    ast::is_require_call(node, false /*requireStringLiteralLikeArgument*/)
+}
+
+impl Parser {
     fn create_jsdoc_cache(&self) -> FxHashMap<P<Node>, &'static [P<Node>]> {
         if self.jsdoc_infos.is_empty() {
             return FxHashMap::default();
@@ -3281,8 +3284,7 @@ impl Parser {
             expression_text,
             VIABLE_KEYWORD_SUGGESTIONS.iter().copied(),
         )
-        .map(std::string::ToString::to_string)
-        .unwrap_or_default();
+        .map_or_default(std::string::ToString::to_string);
         if suggestion.is_empty() {
             suggestion = get_space_suggestion(expression_text);
         }

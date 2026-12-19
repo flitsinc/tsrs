@@ -14,15 +14,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 generators=(
+  "node tools/gen-release-version.mjs"
   "node tools/gen-ast/gen-ast.ts"
   "node tools/gen-ast/gen-flags.ts"
   "node crates/tsrs_api_codec/gen/gen-codec.ts"
-  "node tools/gen-api-params/generate.mjs"
   "cargo run --quiet --locked -p tsrs_generate_stringutil -- --write"
   "node tools/gen-diagnostics/gen.mjs"
-  "node tools/gen-diagnostics/gen-locales.mjs"
   "node tools/gen-libs/gen.mjs"
   "node tools/gen-lsproto/generate.mts"
+  "node tools/gen-contentmapper/gen.mjs"
 )
 
 for g in "${generators[@]}"; do

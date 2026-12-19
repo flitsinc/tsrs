@@ -48,7 +48,7 @@ client.registerCallback("readFile", async p => {
     return { kind: "useOS" };
 });
 const snap = await client.apiRequest("createSnapshot", { openProjects: [join(heavy, "tsconfig.json")] });
-const project0 = snap.projects[0].handle;
+const project0 = snap.projects[0].id;
 const resource = process.env.RESOURCE ?? "build";
 const orchestrator = (await client.apiRequest("createBuildOrchestrator", { rootNames: [join(heavy, "tsconfig.json")] })).buildOrchestratorID;
 const typeAt = () => client.apiRequest("getTypeAtPosition", { snapshot: snap.snapshot, project: project0, file: join(heavy, "f1.ts"), position: 140 });

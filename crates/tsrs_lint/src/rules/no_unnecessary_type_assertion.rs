@@ -172,6 +172,9 @@ fn same_properties(context: &mut RuleContext<'_>, uncast: P<Type>, cast: P<Type>
 fn same_arguments(context: &mut RuleContext<'_>, uncast: P<Type>, cast: P<Type>) -> bool {
     type_arguments(context, uncast) == type_arguments(context, cast)
 }
+fn has_undefined_constituent(ty: P<Type>) -> bool {
+    utils::union_type_parts(&ty).iter().any(|part| part.flags().intersects(TypeFlags::Undefined))
+}
 fn equivalent_ignoring_undefined(uncast: P<Type>, cast: P<Type>) -> bool {
     let uncast_parts: FxHashSet<_> = utils::union_type_parts(&uncast)
         .iter()
@@ -642,8 +645,8 @@ fn type_unchanged(
         return false;
     }
     if context.program.options().exact_optional_property_types.is_true()
-        && uncast.flags().intersects(TypeFlags::Undefined)
-        && cast.flags().intersects(TypeFlags::Undefined)
+        && has_undefined_constituent(uncast)
+        && has_undefined_constituent(cast)
     {
         return equivalent_ignoring_undefined(uncast, cast);
     }
@@ -693,7 +696,7 @@ fn type_unchanged(
                     && !contains_flags(context, other, TypeFlags::TypeVariable | TypeFlags::Index)
             })
             && let Some(constraint) = context.checker.get_base_constraint_of_type(uncast)
-            && !context.checker.is_nullable_type(constraint)
+            && !has_nullable_type_flags(constraint)
         {
             return true;
         }
@@ -748,6 +751,42 @@ fn has_generic_signature(context: &mut RuleContext<'_>, ty: P<Type>) -> bool {
         .get_signatures_of_type(ty, SignatureKind::Call)
         .iter()
         .any(|signature| !signature.type_parameters().is_empty())
+}
+fn is_generic_call_with_inferred_type_arguments(
+    context: &mut RuleContext<'_>,
+    mut expression: P<Node>,
+) -> bool {
+    loop {
+        expression = ast::skip_parentheses(expression);
+        match expression.kind() {
+            Kind::CallExpression => {
+                if !expression.type_arguments().is_empty() {
+                    return false;
+                }
+                let callee = context.checker.get_type_at_location(expression.expression().unwrap());
+                if !has_generic_signature(context, callee) {
+                    return false;
+                }
+                let mut signature =
+                    context.checker.get_resolved_signature(expression, None, CheckMode::Normal);
+                while let Some(target) = signature.target() {
+                    signature = target;
+                }
+                return !signature.type_parameters().is_empty();
+            }
+            Kind::AwaitExpression | Kind::NonNullExpression => {
+                expression = expression.expression().unwrap();
+            }
+            Kind::BinaryExpression => {
+                let binary = expression.as_binary_expression();
+                if binary.operator_token.kind() != Kind::CommaToken {
+                    return false;
+                }
+                expression = binary.right();
+            }
+            _ => return false,
+        }
+    }
 }
 fn generic_mismatch(context: &mut RuleContext<'_>, uncast: P<Type>, contextual: P<Type>) -> bool {
     context.checker.get_properties_of_type(contextual).iter().any(|&property| {
@@ -1165,11 +1204,20 @@ fn possibly_used_before_assigned(context: &mut RuleContext<'_>, node: P<Node>) -
     }
     false
 }
+fn has_nullable_type_flags(ty: P<Type>) -> bool {
+    utils::union_type_parts(&ty).iter().any(|part| {
+        part.flags().intersects(
+            TypeFlags::Any
+                | TypeFlags::Unknown
+                | TypeFlags::Null
+                | TypeFlags::Undefined
+                | TypeFlags::Void,
+        )
+    })
+}
+
 fn nullable_for_nonnull(context: &mut RuleContext<'_>, ty: P<Type>) -> bool {
-    context.checker.is_nullable_type(ty)
-        || utils::union_type_parts(&ty).iter().any(|part| {
-            part.flags().intersects(TypeFlags::Any | TypeFlags::Unknown | TypeFlags::Void)
-        })
+    context.checker.is_nullable_type(ty) || has_nullable_type_flags(ty)
 }
 
 fn check_nonnull(context: &mut RuleContext<'_>, node: P<Node>) {
@@ -1283,7 +1331,13 @@ impl NoUnnecessaryTypeAssertion {
             return;
         }
         let expression = node.expression().unwrap();
-        let mut uncast = uncast_type(context, node);
+        let generic_call_with_inferred_type_arguments =
+            is_generic_call_with_inferred_type_arguments(context, expression);
+        let mut uncast = if generic_call_with_inferred_type_arguments {
+            context.checker.get_type_at_location(expression)
+        } else {
+            uncast_type(context, node)
+        };
         let expression_for_type = ast::skip_parentheses(expression);
         if uncast == cast
             && expression_for_type.kind() == Kind::Identifier
@@ -1310,8 +1364,23 @@ impl NoUnnecessaryTypeAssertion {
         } else {
             !const_assertion
         };
+        if unchanged && same_inferred && generic_call_with_inferred_type_arguments {
+            context.report_diagnostic(Diagnostic {
+                range: Some(assertion_range(context, node)),
+                message: RuleMessage {
+                    id: "contextuallyInferredTypeArguments".into(),
+                    description: "The type arguments for this generic call may be inferred from the assertion. Specify them explicitly instead.".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            return;
+        }
         if unchanged && same_inferred {
             report_unnecessary(context, node);
+            return;
+        }
+        if generic_call_with_inferred_type_arguments {
             return;
         }
         let cast_any = cast.flags().intersects(TypeFlags::Any) && !skip_parent_contextual_any(node);

@@ -332,7 +332,8 @@ impl Parser {
                         } else {
                             whitespace_len.saturating_sub(indent - margin)
                         };
-                        comments.push(&whitespace[existing_indent as usize..]);
+                        comments
+                            .push(slice_jsdoc_indentation(whitespace, existing_indent as usize));
                     }
                     indent += whitespace_len;
                 }
@@ -587,7 +588,7 @@ impl Parser {
         }
         let mut initial_margin: &'static str = "";
         if margin < indent_text.len() as u32 {
-            initial_margin = alloc_str(&indent_text[margin as usize..]);
+            initial_margin = alloc_str(slice_jsdoc_indentation(indent_text, margin as usize));
         }
         self.parse_tag_comments(margin, Some(initial_margin))
     }
@@ -666,11 +667,13 @@ impl Parser {
                         "whitespace shouldn't come from the scanner while saving comment text"
                     );
                     let whitespace = self.scanner.token_text();
-                    // if the whitespace crosses the margin, take only the whitespace that passes the margin
                     let whitespace_len = whitespace.len() as u32;
                     if let Some(margin) = margin.filter(|&margin| indent + whitespace_len > margin)
                     {
-                        comments.push(&whitespace[margin.saturating_sub(indent) as usize..]);
+                        comments.push(slice_jsdoc_indentation(
+                            whitespace,
+                            margin.saturating_sub(indent) as usize,
+                        ));
                         if in_fenced_code_block {
                             state = JsdocState::SavingBackticks;
                         } else {
@@ -1071,7 +1074,7 @@ impl Parser {
         margin: u32,
         indent_text: &str,
     ) -> P<Node> {
-        let class_name = self.parse_expression_with_type_arguments_for_augments();
+        let class_name = self.parse_jsdoc_heritage_type_reference();
         let pos = self.node_pos();
         let comments = self.parse_trailing_tag_comments(start, pos, margin, indent_text);
         let node = self.factory.new_jsdoc_implements_tag(tag_name, class_name, comments);
@@ -1085,7 +1088,7 @@ impl Parser {
         margin: u32,
         indent_text: &str,
     ) -> P<Node> {
-        let class_name = self.parse_expression_with_type_arguments_for_augments();
+        let class_name = self.parse_jsdoc_heritage_type_reference();
         let pos = self.node_pos();
         let comments = self.parse_trailing_tag_comments(start, pos, margin, indent_text);
         let node = self.factory.new_jsdoc_augments_tag(tag_name, class_name, comments);
@@ -1155,30 +1158,24 @@ impl Parser {
         self.finish_node(node, start)
     }
 
-    fn parse_expression_with_type_arguments_for_augments(&mut self) -> P<Node> {
+    fn parse_jsdoc_heritage_type_reference(&mut self) -> P<Node> {
         let used_brace = self.parse_optional(Kind::OpenBraceToken);
         let pos = self.node_pos();
-        let expression = self.parse_property_access_entity_name_expression();
+        let mut type_name =
+            self.parse_jsdoc_identifier_name(Some(&diagnostics::IDENTIFIER_EXPECTED));
+        while self.parse_optional(Kind::DotToken) {
+            let name = self.parse_jsdoc_identifier_name(Some(&diagnostics::IDENTIFIER_EXPECTED));
+            let qualified = self.factory.new_qualified_name(type_name, name);
+            type_name = self.finish_node(qualified, pos);
+        }
         self.scanner.set_skip_jsdoc_leading_asterisks(true);
         let type_arguments = self.parse_type_arguments();
         self.scanner.set_skip_jsdoc_leading_asterisks(false);
-        let node = self.factory.new_expression_with_type_arguments(expression, type_arguments);
+        let node = self.factory.new_type_reference_node(type_name, type_arguments);
         let node = self.finish_node(node, pos);
         if used_brace {
             self.skip_whitespace();
             self.parse_expected(Kind::CloseBraceToken);
-        }
-        node
-    }
-
-    fn parse_property_access_entity_name_expression(&mut self) -> P<Node> {
-        let pos = self.node_pos();
-        let mut node = self.parse_jsdoc_identifier_name(Some(&diagnostics::IDENTIFIER_EXPECTED));
-        while self.parse_optional(Kind::DotToken) {
-            let name = self.parse_jsdoc_identifier_name(Some(&diagnostics::IDENTIFIER_EXPECTED));
-            let access =
-                self.factory.new_property_access_expression(node, None, name, NodeFlags::None);
-            node = self.finish_node(access, pos);
         }
         node
     }
@@ -1404,7 +1401,7 @@ impl Parser {
         if return_tag.is_none() {
             self.rewind(state);
         }
-        let node = self.factory.new_jsdoc_signature(None, Some(parameters), return_tag);
+        let node = self.factory.new_jsdoc_signature(None, parameters, return_tag);
         self.finish_node(node, start)
     }
 
@@ -1481,6 +1478,7 @@ impl Parser {
                         if let (Some(child), Some(name)) = (child, name)
                             && (child.kind() == Kind::JSDocParameterTag
                                 || child.kind() == Kind::JSDocPropertyTag)
+                            && !ast::node_is_missing(child.name())
                             && (ast::is_identifier(child.name().unwrap())
                                 || !texts_equal(
                                     name,
@@ -1684,6 +1682,17 @@ impl Parser {
         let identifier = self.new_identifier(text);
         self.finish_node_with_end(identifier, pos, end)
     }
+}
+
+fn slice_jsdoc_indentation(text: &str, start: usize) -> &str {
+    if let Some(suffix) = text.get(start..) {
+        return suffix;
+    }
+    // Go slices indentation by bytes; decode each orphaned continuation byte as RuneError.
+    let end = text.ceil_char_boundary(start);
+    let mut suffix = "\u{fffd}".repeat(end - start);
+    suffix.push_str(&text[end..]);
+    alloc_str(&suffix)
 }
 
 fn remove_leading_newlines(comments: &mut Vec<&'static str>) {

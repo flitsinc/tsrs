@@ -5,8 +5,8 @@
 #
 # <dist dir> holds tsrs, tsrs-test and fourslash_server from the final PGO build, linked with -Wl,--emit-relocs. Each
 # binary is instrumented (llvm-bolt -instrument), runs its part of the PGO training workload (pgo-train.sh: tsrs on
-# xstate-main and webpack, tsrs-test on the conformance suite, fourslash_server driven by the Go suite), and is
-# rewritten with the profile. The BOLT-optimized tsrs-test and fourslash_server then run the conformance and fourslash
+# xstate-main and webpack in default mode and with --fast, tsrs-test on the conformance suite, fourslash_server driven
+# by the Go suite), and is rewritten with the profile. The BOLT-optimized tsrs-test and fourslash_server then run the conformance and fourslash
 # gates, and the BOLT-optimized tsrs must print byte-identical output to the input tsrs on both bench projects
 # (one and four checkers). Only then is <dist dir>/tsrs replaced; the input is kept as tsrs.prebolt.
 #
@@ -21,8 +21,11 @@ dist=$(cd "$1" && pwd)
 mkdir -p "$2"
 work=$(cd "$2" && pwd)
 bench=$(cd "$3" && pwd)
+# -lite: rewrite only the functions the training profile reached. Without it BOLT copies every function, so the
+# unprofiled majority ships twice (the original .text stays for the functions it cannot move): on arm64 the stripped
+# tsrs is 44.7 MB without it and 31.9 MB with it, with the same output, instruction counts and wall time.
 flags=(-reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-all-cold -split-eh -icf=1
-  -use-gnu-stack -update-debug-sections -dyno-stats)
+  -use-gnu-stack -update-debug-sections -dyno-stats -lite)
 # aarch64: rustc links aarch64-unknown-linux-gnu with -Wl,--fix-cortex-a53-843419 (its target spec; GNU ld 2.38 has no
 # --no- form), and llvm-bolt refuses a binary with the erratum veneers unless told to drop them. The BOLT-optimized
 # binaries therefore carry no 843419 workaround; it only matters on Cortex-A53 r0p0-r0p4 cores.
@@ -45,6 +48,9 @@ for p in xstate-main webpack; do
   (cd "$bench/solutions/$p" && "$work/tsrs.inst" -p . --noEmit --incremental false --pretty false \
     > /dev/null 2>> "$work/tsrs-train-stderr.log") && status=0 || status=$?
   check_exit "$status" "instrumented tsrs -p $p"
+  (cd "$bench/solutions/$p" && "$work/tsrs.inst" -p . --noEmit --incremental false --pretty false --fast \
+    > /dev/null 2>> "$work/tsrs-train-stderr.log") && status=0 || status=$?
+  check_exit "$status" "instrumented tsrs -p $p --fast"
 done
 if [ ${#bins[@]} -gt 1 ]; then
   TSRS_TEST_RESULTS="$work/train-test-results" "$work/tsrs-test.inst" run --suite all --timeout 300 > /dev/null \

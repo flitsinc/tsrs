@@ -79,7 +79,7 @@ impl H {
                 .unwrap()
                 .handle()
         } else {
-            self.s.project as u64
+            tsrs_project::Handle(self.s.project as u64)
         };
         sd.get_program(project).unwrap()
     }
@@ -502,7 +502,7 @@ fn sync_genuine_reentry_fails_immediately_and_lease_free_requests_proceed() {
 fn gate_entries_are_dropped_once_unused() {
     let s = session_with(&[], &["/p/tsconfig.json"]);
     let sd = s.session.snapshot_data(s.snapshot as u64).unwrap();
-    let program = sd.get_program(s.project as u64).unwrap();
+    let program = sd.get_program(tsrs_project::Handle(s.project as u64)).unwrap();
     drop(lease::acquire(program).unwrap());
     assert!(!lease::is_tracked(program));
 }

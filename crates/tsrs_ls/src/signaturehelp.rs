@@ -1,7 +1,7 @@
 use tsrs_ast::{self as ast, CheckFlags, Kind, Node, NodeList, SourceFile, Symbol, SymbolFlags};
 use tsrs_checker::{
     self as checker, Checker, ContextFlags, ElementFlags, Flags, InternalFlags, Signature,
-    SymbolFormatFlags, Type,
+    SymbolFormatFlags, TupleType, Type,
 };
 use tsrs_compiler::Program;
 use tsrs_core::context::Context;
@@ -1505,7 +1505,7 @@ struct ContextualSignatureLocationInfo {
     arguments_span: TextRange,
 }
 
-// signaturehelp.go:1074
+// signaturehelp.go:1081
 fn get_spread_element_count(node: P<Node>, c: &mut Checker) -> usize {
     let spread_type = c.get_type_at_location(node.expression().unwrap());
     if checker::is_tuple_type_exported(spread_type) {
@@ -1515,15 +1515,16 @@ fn get_spread_element_count(node: P<Node>, c: &mut Checker) -> usize {
     0
 }
 
-// signaturehelp.go:1098
-pub fn get_required_tuple_element_count(tuple_type: &'static checker::TupleType) -> usize {
+// signaturehelp.go:1093
+pub fn get_required_tuple_element_count(tuple_type: &TupleType) -> usize {
     let fixed_length = tuple_type.fixed_length();
-    tuple_type.element_infos()[..fixed_length]
+    let first_optional_index = tuple_type.element_infos()[..fixed_length]
         .iter()
-        .position(|info| !info.tuple_element_flags().intersects(ElementFlags::Required))
-        .unwrap_or(fixed_length)
+        .position(|info| !info.tuple_element_flags().intersects(ElementFlags::Required));
+    first_optional_index.unwrap_or(fixed_length)
 }
 
+// signaturehelp.go:1098
 fn get_argument_index(
     node: P<Node>,
     arguments: Option<P<NodeList>>,

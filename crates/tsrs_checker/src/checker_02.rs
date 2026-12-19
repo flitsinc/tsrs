@@ -180,24 +180,24 @@ impl Checker {
         &mut self,
         ctx: &Context,
         source_file: P<SourceFile>,
-        statements: std::ops::Range<usize>,
+        range: std::ops::Range<usize>,
     ) -> (Vec<P<Diagnostic>>, Vec<P<Diagnostic>>) {
         debug_assert!(source_file.is_declaration_file());
         self.check_not_canceled();
         let saved_checking_file = self.checking_file.replace(source_file);
         self.ctx = Some(ctx.clone());
-        // Only what this piece adds is handed back: this checker may already hold diagnostics located in the file from
-        // checking its own files (a symbol-level check reports at every declaration of the symbol); those the owner
-        // finds for itself when it checks the file, exactly as it does for a file that is not split.
-        let before: rustc_hash::FxHashSet<P<Diagnostic>> =
-            self.diagnostics.get_diagnostics_for_file(source_file).into_iter().collect();
-        let suggestions_before: rustc_hash::FxHashSet<P<Diagnostic>> =
-            self.suggestion_diagnostics.get_diagnostics_for_file(source_file).into_iter().collect();
+        let statements = &source_file.statements.nodes()[range.clone()];
+        let span = statements
+            .first()
+            .zip(statements.last())
+            .map(|(first, last)| TextRange::from_text_pos(first.pos(), last.end()));
+        self.diagnostics.begin_file_piece(source_file, span);
+        self.suggestion_diagnostics.begin_file_piece(source_file, span);
         if !self.source_file_links.get(source_file).type_checked.get() {
             if crate::uniontrace::enabled() {
-                crate::uniontrace::report_check_file(self, source_file, Some(&statements));
+                crate::uniontrace::report_check_file(self, source_file, Some(&range));
             }
-            self.check_source_elements(&source_file.statements.nodes()[statements]);
+            self.check_source_elements(statements);
             self.check_deferred_nodes(source_file);
             self.produce_deferred_diagnostics();
             self.reported_unreachable_nodes.clear();
@@ -208,15 +208,9 @@ impl Checker {
         self.flush_too_complex_reports();
         self.ctx = None;
         self.checking_file = saved_checking_file;
-        let added = |all: Vec<P<Diagnostic>>, before: &rustc_hash::FxHashSet<P<Diagnostic>>| {
-            all.into_iter().filter(|d| !before.contains(d)).collect::<Vec<_>>()
-        };
         (
-            added(self.diagnostics.get_diagnostics_for_file(source_file), &before),
-            added(
-                self.suggestion_diagnostics.get_diagnostics_for_file(source_file),
-                &suggestions_before,
-            ),
+            self.diagnostics.finish_file_piece(source_file),
+            self.suggestion_diagnostics.finish_file_piece(source_file),
         )
     }
 
@@ -729,10 +723,10 @@ impl Checker {
                             self.marker_sub_type_for_check,
                         ),
                     );
-                    let save_variance_type_parameter = type_parameter;
+                    let save_variance_type_parameter = self.variance_type_parameter;
                     self.variance_type_parameter = Some(type_parameter);
                     self.check_type_assignable_to(source, target, Some(node), Some(&diagnostics::TYPE_0_IS_NOT_ASSIGNABLE_TO_TYPE_1_AS_IMPLIED_BY_VARIANCE_ANNOTATION));
-                    self.variance_type_parameter = Some(save_variance_type_parameter);
+                    self.variance_type_parameter = save_variance_type_parameter;
                 }
             }
         }
@@ -1507,7 +1501,7 @@ impl Checker {
         predicate_variable_node: P<Node>,
         predicate_variable_name: &str,
     ) -> bool {
-        if pattern.elements().iter().any(|&element| {
+        pattern.elements().iter().any(|&element| {
             let Some(name) = element.name() else {
                 return false;
             };
@@ -1519,21 +1513,13 @@ impl Checker {
                 );
                 return true;
             }
-            if (ast::is_array_binding_pattern(name) || ast::is_object_binding_pattern(name))
+            (ast::is_array_binding_pattern(name) || ast::is_object_binding_pattern(name))
                 && self.check_if_type_predicate_variable_is_declared_in_binding_pattern(
                     name,
                     predicate_variable_node,
                     predicate_variable_name,
                 )
-            {
-                return true;
-            }
-
-            false
-        }) {
-            return true;
-        }
-        false
+        })
     }
 
     // checker.go:3178
@@ -2174,7 +2160,10 @@ impl Checker {
                         }
                         return;
                     }
-                    if ast::node_is_present(subsequent_node.body()) {
+                    // Abstract methods can't have an implementation in the same class, so the next method can't be a misnamed one.
+                    if ast::node_is_present(subsequent_node.body())
+                        && !ast::has_syntactic_modifier(node, ModifierFlags::Abstract)
+                    {
                         let name_str = tsrs_scanner::declaration_name_to_string(name);
                         c.error(
                             error_node,
@@ -3276,7 +3265,7 @@ impl Checker {
                 let block_locals = node.as_catch_clause().block.locals();
                 if let Some(block_locals) = block_locals {
                     let caught_names: Vec<&'static str> =
-                        node.locals().map(|locals| locals.keys()).unwrap_or_default();
+                        node.locals().map_or_default(|locals| locals.keys());
                     for caught_name in caught_names {
                         if let Some(block_local) = block_locals.lookup(caught_name)
                             && let Some(value_declaration) = block_local.value_declaration()

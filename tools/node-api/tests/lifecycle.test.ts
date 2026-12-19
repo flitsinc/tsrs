@@ -40,7 +40,7 @@ describe("parity: handles", () => {
         const cases: Record<string, () => unknown> = {
             "valid.names": () => raw(api).apiRequest("getSourceFileNames", live),
             "invalid.snapshot": () => raw(api).apiRequest("getSourceFileNames", { ...live, snapshot: 987654 }),
-            "invalid.project": () => raw(api).apiRequest("getSourceFileNames", { ...live, project: "/nope/tsconfig.json" }),
+            "invalid.project": () => raw(api).apiRequest("getSourceFileNames", { ...live, project: 987654 }),
             "invalid.position": () => raw(api).apiRequest("getSymbolAtPosition", { ...live, file: "/src/index.ts", position: 1_000_000 }),
             "invalid.file": () => raw(api).apiRequest("getSymbolAtPosition", { ...live, file: "/src/missing.ts", position: 0 }),
             "invalid.location": () => raw(api).apiRequest("getSymbolAtLocation", { ...live, location: "not-a-node-handle" }),

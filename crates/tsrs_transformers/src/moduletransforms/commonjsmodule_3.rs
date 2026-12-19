@@ -417,14 +417,16 @@ impl CommonJSModuleTransformer {
     // commonjsmodule.go:1308
     pub(crate) fn visit_top_level_nested_case_or_default_clause(&self, node: P<Node>) -> P<Node> {
         if node.kind() == Kind::CaseClause {
-            let expression = self.visitor().visit_node(node.expression()).unwrap();
-            let statements =
-                self.top_level_nested_visitor().visit_nodes(node.statement_list()).unwrap();
-            return self.factory().update_case_clause(node, expression, statements);
+            return self.factory().update_case_clause(
+                node,
+                self.visitor().visit_node(node.expression()).unwrap(),
+                self.top_level_nested_visitor().visit_nodes(node.statement_list()).unwrap(),
+            );
         }
-        let statements =
-            self.top_level_nested_visitor().visit_nodes(node.statement_list()).unwrap();
-        self.factory().update_default_clause(node, statements)
+        self.factory().update_default_clause(
+            node,
+            self.top_level_nested_visitor().visit_nodes(node.statement_list()).unwrap(),
+        )
     }
 
     // commonjsmodule.go:1318
@@ -437,7 +439,7 @@ impl CommonJSModuleTransformer {
         let n = node.as_catch_clause();
         self.factory().update_catch_clause(
             node,
-            n.variable_declaration,
+            self.visitor().visit_node(n.variable_declaration),
             self.top_level_nested_visitor().visit_node(Some(n.block)).unwrap(),
         )
     }

@@ -102,7 +102,7 @@ impl Symbol {
     #[inline(never)]
     fn new_name_proxy(name: &'static str, target: P<Symbol>, table: usize) -> P<Symbol> {
         let _owner = tsrs_core::arena::enter_table_owner(table);
-        let proxy = Symbol::alloc(SymbolFlags::empty(), name);
+        let proxy = Symbol::alloc(SymbolFlags::NameProxy, name);
         // Read back by `SymbolMapEntry::proxy_target`.
         proxy.parent_or_tables.set(target.key());
         proxy
@@ -415,8 +415,8 @@ pub fn get_source_file_of_symbol(symbol: P<Symbol>) -> Option<P<SourceFile>> {
 
 // SymbolTable
 //
-// Go's `SymbolTable` is a map (a reference type). Here it is an arena object handled as `P<SymbolTable>`;
-// a Go nil table is `None`. Iteration is in insertion order and returns snapshots.
+// Go's `SymbolTable` is a `*SymbolMap` that iterates in insertion order. Here it is an arena object handled as
+// `P<SymbolTable>`; a Go nil table is `None`. Iteration is in insertion order and returns snapshots.
 //
 // Representation: the entries in insertion order in a `Vec`, plus a hash index of entry positions once a table
 // has more than `SYMBOL_TABLE_LINEAR_MAX` entries (most tables are tiny: on the private monorepo 82% of the 3.9M tables hold at
@@ -438,24 +438,10 @@ pub struct SymbolTable(FrozenCell<SymbolMap>);
 
 const SYMBOL_TABLE_LINEAR_MAX: usize = 16;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct SymbolMap {
     entries: EntryVec,
     extra: ExtraSlot,
-}
-
-impl Clone for SymbolMap {
-    fn clone(&self) -> Self {
-        let mut copy = SymbolMap { entries: self.entries.clone(), extra: ExtraSlot::default() };
-        if copy.entries.len() > SYMBOL_TABLE_LINEAR_MAX {
-            copy.build_index();
-        } else {
-            for entry in &*copy.entries {
-                copy.extra.add_to_filter(hash_name(entry.key()));
-            }
-        }
-        copy
-    }
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -529,6 +515,12 @@ impl EntryVec {
         // SAFETY: `len` < `cap`.
         unsafe { self.ptr.as_ptr().add(self.len as usize).write(e) };
         self.len += 1;
+    }
+
+    /// Drops every entry, keeping the buffer (entries are plain words).
+    #[inline]
+    fn clear(&mut self) {
+        self.len = 0;
     }
 
     fn remove(&mut self, i: usize) {
@@ -942,16 +934,14 @@ impl SymbolMap {
         }
     }
 
-    fn set_or_add(&mut self, name: &'static str, symbol: P<Symbol>, replace: bool) -> bool {
+    fn insert(&mut self, name: &'static str, symbol: P<Symbol>) {
         let table = std::ptr::from_ref(self) as usize;
         let hash = hash_name(name);
         if let Some(i) = if self.extra.may_contain(hash) { self.search(name, hash) } else { None } {
             // Go keeps the stored key; it is no longer the new symbol's name when that differs. `name` has the
             // stored key's text.
-            if replace {
-                self.entries[i].set_symbol(name, symbol, table);
-            }
-            return replace;
+            self.entries[i].set_symbol(name, symbol, table);
+            return;
         }
         let i = self.entries.len();
         if i == self.entries.capacity() && i >= 8 {
@@ -973,15 +963,68 @@ impl SymbolMap {
         } else if self.entries.len() > SYMBOL_TABLE_LINEAR_MAX {
             self.build_index();
         }
-        true
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        if additional == 0 {
+            return;
+        }
+        let needed = self.entries.len().saturating_add(additional);
+        if needed > self.entries.capacity() {
+            let grown = self.entries.capacity().saturating_mul(2).max(needed);
+            self.entries.reserve_exact(grown - self.entries.len());
+        }
+        if needed > SYMBOL_TABLE_LINEAR_MAX {
+            if let Some(index) = self.extra.get_mut() {
+                let entries = &self.entries;
+                index.reserve(additional, |&m| index_hash(hash_name(entries[m as usize].key())));
+            } else {
+                self.build_index_with_capacity(needed);
+            }
+        }
+    }
+
+    fn insert_if_absent(
+        &mut self,
+        name: &'static str,
+        symbol: P<Symbol>,
+    ) -> Result<usize, (usize, P<Symbol>)> {
+        let table = std::ptr::from_ref(self) as usize;
+        let hash = hash_name(name);
+        if let Some(i) = if self.extra.may_contain(hash) { self.search(name, hash) } else { None } {
+            return Err((i, self.entries[i].symbol()));
+        }
+        let i = self.entries.len();
+        if i == self.entries.capacity() && i >= 8 {
+            self.entries.reserve_exact(i / 2);
+        } else if i == self.entries.capacity() && i < 2 {
+            self.entries.reserve_exact(1);
+        }
+        self.entries.push(SymbolMapEntry::new(name, symbol, KeyPrint::of(name, hash), table));
+        self.extra.add_to_filter(hash);
+        if let Some(index) = self.extra.get_mut() {
+            let entries = &self.entries;
+            index.insert_unique(index_hash(hash), i as u32, |&m| {
+                index_hash(hash_name(entries[m as usize].key()))
+            });
+        } else if self.entries.len() > SYMBOL_TABLE_LINEAR_MAX {
+            self.build_index();
+        }
+        Ok(i)
     }
 
     /// The index of a linear table that has grown past `SYMBOL_TABLE_LINEAR_MAX` entries.
     #[cold]
     #[inline(never)]
     fn build_index(&mut self) {
+        self.build_index_with_capacity(self.entries.len());
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn build_index_with_capacity(&mut self, cap: usize) {
         let len = self.entries.len();
-        let mut index = HashTable::with_capacity(len);
+        let mut index = HashTable::with_capacity(cap.max(len));
         for j in 0..len {
             index.insert_unique(index_hash(self.entry_hash(j)), j as u32, |&m| {
                 index_hash(self.entry_hash(m as usize))
@@ -1025,11 +1068,6 @@ impl<'a> HashedName<'a> {
     #[inline]
     pub fn new(name: &'a str) -> HashedName<'a> {
         HashedName { name, hash: hash_name(name) }
-    }
-
-    #[inline]
-    pub fn name(&self) -> &'a str {
-        self.name
     }
 
     /// The name's 32-bit hash (the one symbol tables use).
@@ -1080,6 +1118,12 @@ impl SymbolTable {
         m.position_hashed(key.name, key.hash).map(|i| m.entries[i].symbol())
     }
 
+    /// The position of `key`'s entry, the index `entry` takes (entries keep their insertion order).
+    #[inline]
+    pub fn index_of_hashed(&self, key: HashedName<'_>) -> Option<usize> {
+        self.0.borrow().position_hashed(key.name, key.hash)
+    }
+
     /// Go `make(ast.SymbolTable)`.
     pub fn new() -> P<SymbolTable> {
         P::new(SymbolTable::default())
@@ -1088,6 +1132,27 @@ impl SymbolTable {
     /// Go `make(ast.SymbolTable, n)`.
     pub fn with_capacity(n: usize) -> P<SymbolTable> {
         P::new(SymbolTable(FrozenCell::new(SymbolMap::with_capacity(n))))
+    }
+
+    /// An inline table pre-sized for `n` entries (no arena allocation until promoted with `P::new`).
+    pub fn with_capacity_value(n: usize) -> SymbolTable {
+        SymbolTable(FrozenCell::new(SymbolMap::with_capacity(n)))
+    }
+
+    /// Ensures room for at least `additional` more entries without intermediate index rehashes.
+    pub fn reserve(&self, additional: usize) {
+        self.0.borrow_mut().reserve(additional);
+    }
+
+    /// Inserts `symbol` under `name` if absent (returning its entry index), or returns the existing entry's
+    /// index and symbol without modifying the table.
+    #[inline]
+    pub fn insert_if_absent(
+        &self,
+        name: &'static str,
+        symbol: P<Symbol>,
+    ) -> Result<usize, (usize, P<Symbol>)> {
+        self.0.borrow_mut().insert_if_absent(name, symbol)
     }
 
     /// A copy of the table as a value (shared graph: a checker's copy of a frozen table held inline).
@@ -1099,6 +1164,15 @@ impl SymbolTable {
     /// Go `maps.Clone(table)` for a non-nil table.
     pub fn clone_table(&self) -> P<SymbolTable> {
         P::new(SymbolTable(FrozenCell::new(self.0.borrow().clone())))
+    }
+
+    /// Go `SymbolMap.Clear`: empties the table and keeps its entry buffer for refilling. The hash index is dropped
+    /// (Go keeps it cleared), so a refilled table is indexed again only once it grows past `SYMBOL_TABLE_LINEAR_MAX`
+    /// entries, and a clone of it (`clone_value`) carries an index only then, as Go's `Clone` does.
+    pub fn clear(&self) {
+        let mut m = self.0.borrow_mut();
+        m.entries.clear();
+        m.extra = ExtraSlot::default();
     }
 
     /// Empties the table and frees its heap buffers (an arena table no one reads again: arena objects are never
@@ -1129,29 +1203,7 @@ impl SymbolTable {
 
     #[inline]
     pub fn set(&self, name: &'static str, symbol: P<Symbol>) {
-        self.0.borrow_mut().set_or_add(name, symbol, true);
-    }
-
-    pub fn add_if_absent(&self, name: &'static str, symbol: P<Symbol>) -> bool {
-        self.0.borrow_mut().set_or_add(name, symbol, false)
-    }
-
-    pub fn find(&self, name: &str) -> Option<usize> {
-        self.0.borrow().position(name)
-    }
-
-    pub fn symbol_at(&self, index: usize) -> P<Symbol> {
-        self.0.borrow().entries[index].symbol()
-    }
-
-    pub fn clear(&self) {
-        let mut map = self.0.borrow_mut();
-        map.entries.len = 0;
-        if let Some(index) = map.extra.get_mut() {
-            index.clear();
-        } else {
-            map.extra = ExtraSlot::default();
-        }
+        self.0.borrow_mut().insert(name, symbol);
     }
 
     pub fn delete(&self, name: &str) {
@@ -1191,6 +1243,12 @@ impl SymbolTable {
     pub fn entry(&self, i: usize) -> (&'static str, P<Symbol>) {
         let m = self.0.borrow();
         (m.key(i), m.entries[i].symbol())
+    }
+
+    /// Go `SymbolMap.SymbolAt`: the symbol of the `i`-th entry in insertion order (`entry(i).1`).
+    #[inline]
+    pub fn symbol_at(&self, i: usize) -> P<Symbol> {
+        self.0.borrow().entries[i].symbol()
     }
 
     pub fn keys(&self) -> Vec<&'static str> {

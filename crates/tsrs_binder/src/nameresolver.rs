@@ -154,8 +154,10 @@ impl<H: 'static> NameResolver<H> {
                                     || last.kind() == Kind::JSDocReturnTag
                                     || last.kind() == Kind::TypeParameter);
                         }
-                        if (meaning & res.flags.get()).intersects(SymbolFlags::Variable) {
-                            // expression inside parameter will lookup as normal variable scope when targeting es2015+
+                        if (meaning & res.flags.get())
+                            .intersects(SymbolFlags::Variable | SymbolFlags::Function)
+                        {
+                            // Expressions inside parameters use the outer scope for declarations in the function body.
                             if self.use_outer_variable_scope_in_parameter(host, res, loc, last) {
                                 use_result = false;
                             } else if res
@@ -871,7 +873,7 @@ fn get_is_deferred_context_worker(location: P<Node>, last_location: Option<P<Nod
 }
 
 fn is_type_parameter_symbol_declared_in_container(symbol: P<Symbol>, container: P<Node>) -> bool {
-    if symbol.declarations().iter().any(|&decl| {
+    symbol.declarations().iter().any(|&decl| {
         if decl.kind() == Kind::TypeParameter {
             let parent = decl.parent();
             if parent == Some(container) {
@@ -880,10 +882,7 @@ fn is_type_parameter_symbol_declared_in_container(symbol: P<Symbol>, container: 
         }
 
         false
-    }) {
-        return true;
-    }
-    false
+    })
 }
 
 fn is_self_reference_location(node: P<Node>, last_location: Option<P<Node>>) -> bool {

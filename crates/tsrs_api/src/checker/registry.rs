@@ -99,7 +99,7 @@ impl CheckerRegistry {
         symbol: P<Symbol>,
         canonical_project: Handle,
     ) -> CheckerResult<(u64, Handle)> {
-        assert!(canonical_project != 0, "registerSymbol requires a non-empty canonical project");
+        assert!(canonical_project.0 != 0, "registerSymbol requires a non-empty canonical project");
         let id = tsrs_ast::get_symbol_id(symbol).0;
         let mut st = self.lock();
         Self::check_live(&st)?;
@@ -145,7 +145,7 @@ impl CheckerRegistry {
         checker_id: u32,
         t: P<Type>,
     ) -> CheckerResult<u32> {
-        assert!(project != 0, "registerType: empty project ID");
+        assert!(project.0 != 0, "registerType: empty project ID");
         let id = t.id().0;
         let mut st = self.lock();
         Self::check_live(&st)?;
@@ -169,14 +169,15 @@ impl CheckerRegistry {
         if id == 0 {
             return Err(CheckerError::client("empty type handle"));
         }
-        if project == 0 {
+        if project.0 == 0 {
             return Err(CheckerError::client(format!("empty project ID for type handle {id}")));
         }
         let st = self.lock();
         Self::check_live(&st)?;
         let Some(reg) = st.projects.get(&project) else {
             return Err(CheckerError::client(format!(
-                "type handle {id} not found (no registry for project {project})"
+                "type handle {id} not found (no registry for project {})",
+                project.0
             )));
         };
         if checker_id.is_some_and(|c| c != reg.checker_id) {
@@ -196,7 +197,7 @@ impl CheckerRegistry {
         checker_id: u32,
         sig: P<Signature>,
     ) -> CheckerResult<u64> {
-        assert!(project != 0, "registerSignature: empty project ID");
+        assert!(project.0 != 0, "registerSignature: empty project ID");
         let id = sig.id().0 as u64;
         let mut st = self.lock();
         Self::check_live(&st)?;
@@ -220,7 +221,7 @@ impl CheckerRegistry {
         if id == 0 {
             return Err(CheckerError::client("empty signature handle"));
         }
-        if project == 0 {
+        if project.0 == 0 {
             return Err(CheckerError::client(format!(
                 "empty project ID for signature handle {id}"
             )));
@@ -229,7 +230,8 @@ impl CheckerRegistry {
         Self::check_live(&st)?;
         let Some(reg) = st.projects.get(&project) else {
             return Err(CheckerError::client(format!(
-                "signature handle {id} not found (no registry for project {project})"
+                "signature handle {id} not found (no registry for project {})",
+                project.0
             )));
         };
         if checker_id.is_some_and(|c| c != reg.checker_id) {

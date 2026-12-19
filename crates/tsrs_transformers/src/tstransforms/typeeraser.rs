@@ -119,6 +119,11 @@ impl TypeEraserTransformer {
             | Kind::IndexedAccessType
             | Kind::MappedType
             | Kind::LiteralType
+            | Kind::ImportType
+            | Kind::JSDocNullableType
+            | Kind::JSDocNonNullableType
+            | Kind::JSDocOptionalType
+            | Kind::JSDocVariadicType
             // TypeScript index signatures are elided.
             | Kind::IndexSignature => None,
 
@@ -170,7 +175,7 @@ impl TypeEraserTransformer {
                     if updated != node && !ast::has_syntactic_modifier(node, ModifierFlags::Ambient) {
                         // `abstract` is elided by VisitModifiers; mark the rebuilt node ambient so the decorator transform
                         // erases the field and treats its computed name like a `declare` property's.
-                        updated.flags.set(updated.flags.get() | NodeFlags::Ambient);
+                        updated.set_flags(updated.flags() | NodeFlags::Ambient);
                     }
                     return Some(updated);
                 }
@@ -454,6 +459,11 @@ impl TypeEraserTransformer {
                 Some(node)
             }
 
+            Kind::ExportAssignment => {
+                let n = node.as_export_assignment();
+                Some(f.update_export_assignment(node, v.visit_modifiers(node.modifiers()), n.is_export_equals, None, v.visit_node(Some(n.expression())).unwrap()))
+            }
+
             Kind::EnumDeclaration => {
                 if !ast::is_enum_const(node) {
                     return v.visit_each_child(Some(node));
@@ -463,7 +473,7 @@ impl TypeEraserTransformer {
                 }
                 // Preserve the const modifier for the runtime syntax transform.
                 let n = node.as_enum_declaration();
-                Some(f.update_enum_declaration(node, node.modifiers(), n.name, v.visit_nodes(Some(n.members)).unwrap()))
+                Some(f.update_enum_declaration(node, n.modifiers(), n.name(), v.visit_nodes(Some(n.members())).unwrap()))
             }
 
             _ => v.visit_each_child(Some(node)),

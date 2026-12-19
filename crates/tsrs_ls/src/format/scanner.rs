@@ -182,29 +182,30 @@ impl FormattingScanner {
 
 // scanner.go:155
 fn should_rescan_less_than_slash_token(container: P<Node>) -> bool {
-    matches!(container.kind(), Kind::JsxClosingElement | Kind::JsxClosingFragment)
+    container.kind() == Kind::JsxClosingElement || container.kind() == Kind::JsxClosingFragment
 }
 
+// scanner.go:159
 fn should_rescan_slash_token(container: P<Node>) -> bool {
     container.kind() == Kind::RegularExpressionLiteral
 }
 
-// scanner.go:159
+// scanner.go:163
 fn should_rescan_template_token(container: P<Node>) -> bool {
     container.kind() == Kind::TemplateMiddle || container.kind() == Kind::TemplateTail
 }
 
-// scanner.go:164
+// scanner.go:168
 fn should_rescan_jsx_attribute_value(node: P<Node>) -> bool {
     node.parent().is_some_and(|p| ast::is_jsx_attribute(p) && p.initializer() == Some(node))
 }
 
-// scanner.go:168
+// scanner.go:172
 fn starts_with_slash_token(t: Kind) -> bool {
     t == Kind::SlashToken || t == Kind::SlashEqualsToken
 }
 
-// scanner.go:172
+// scanner.go:176
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ScanAction {
     Scan,
@@ -217,7 +218,7 @@ enum ScanAction {
     RescanLessThanSlashToken,
 }
 
-// scanner.go:184
+// scanner.go:189
 fn fix_token_kind(mut token_info: TokenInfo, container: P<Node>) -> TokenInfo {
     if ast::is_token_kind(container.kind()) && token_info.token.kind != container.kind() {
         token_info.token.kind = container.kind();
@@ -226,7 +227,7 @@ fn fix_token_kind(mut token_info: TokenInfo, container: P<Node>) -> TokenInfo {
 }
 
 impl FormattingScanner {
-    // scanner.go:191
+    // scanner.go:196
     pub(crate) fn read_token_info(&mut self, n: P<Node>) -> TokenInfo {
         assert!(self.is_on_token());
 
@@ -306,7 +307,7 @@ impl FormattingScanner {
         self.last_token_info.clone()
     }
 
-    // scanner.go:272
+    // scanner.go:279
     fn get_next_token(&mut self, n: P<Node>, expected_scan_action: ScanAction) -> Kind {
         let token = self.s.token();
         self.last_scan_action = ScanAction::Scan;
@@ -347,7 +348,7 @@ impl FormattingScanner {
             }
             ScanAction::RescanLessThanSlashToken => {
                 if token == Kind::LessThanToken {
-                    // The parser scans `</` as one token, so a `/*` after `<` is not a comment.
+                    // The parser scans `</` of a closing tag as one token, so a `/*` right after `<` isn't a comment
                     self.last_scan_action = ScanAction::RescanLessThanSlashToken;
                     return self.s.re_scan_jsx_token(false /*allowMultilineJsxText*/);
                 }
@@ -359,13 +360,13 @@ impl FormattingScanner {
         token
     }
 
-    // scanner.go:312
+    // scanner.go:325
     pub(crate) fn read_eof_token_range(&self) -> TextRangeWithKind {
         assert!(self.is_on_eof());
         new_text_range_with_kind(self.s.token_full_start(), self.s.token_end(), Kind::EndOfFile)
     }
 
-    // scanner.go:321
+    // scanner.go:334
     pub(crate) fn is_on_token(&self) -> bool {
         let mut current = self.s.token();
         if self.has_last_token_info {
@@ -374,7 +375,7 @@ impl FormattingScanner {
         current != Kind::EndOfFile && !ast::is_trivia(current)
     }
 
-    // scanner.go:329
+    // scanner.go:342
     pub(crate) fn is_on_eof(&self) -> bool {
         let mut current = self.s.token();
         if self.has_last_token_info {
@@ -383,7 +384,7 @@ impl FormattingScanner {
         current == Kind::EndOfFile
     }
 
-    // scanner.go:337
+    // scanner.go:350
     pub(crate) fn skip_to_end_of(&mut self, r: TextRange) {
         self.s.reset_token_state(r.end().expect_source("formatting ranges have source positions"));
         self.saved_pos = self.s.token_full_start();
@@ -394,7 +395,7 @@ impl FormattingScanner {
         self.trailing_trivia = Vec::new();
     }
 
-    // scanner.go:347
+    // scanner.go:360
     pub(crate) fn skip_to_start_of(&mut self, r: TextRange) {
         self.s.reset_token_state(r.pos().expect_source("formatting ranges have source positions"));
         self.saved_pos = self.s.token_full_start();
@@ -405,17 +406,17 @@ impl FormattingScanner {
         self.trailing_trivia = Vec::new();
     }
 
-    // scanner.go:357
+    // scanner.go:370
     pub(crate) fn get_current_leading_trivia(&self) -> Vec<TextRangeWithKind> {
         self.leading_trivia.clone()
     }
 
-    // scanner.go:361
+    // scanner.go:374
     pub(crate) fn last_trailing_trivia_was_new_line(&self) -> bool {
         self.was_new_line
     }
 
-    // scanner.go:365
+    // scanner.go:378
     pub(crate) fn get_token_full_start(&self) -> u32 {
         if self.has_last_token_info {
             return self

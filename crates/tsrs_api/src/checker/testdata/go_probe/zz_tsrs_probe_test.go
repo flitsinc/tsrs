@@ -3,7 +3,7 @@ package api
 // tsrs checker-lane differential probe. Copied temporarily into the pinned reference checkout
 // (ts-ref/tsc/internal/api) by regen.sh, which removes it again afterwards. Drives the pinned Go API
 // session over its JSON request surface with the fixture in ./fixture and the needles in needles.txt,
-// and writes go_probe_b85298b6.jsonl. The request sequence mirrors probe_lines() in
+// and writes go_probe_<commit>.jsonl. The request sequence mirrors probe_lines() in
 // crates/tsrs_api/tests/integration/checker_test.rs; keep both in sync.
 
 import (
@@ -14,7 +14,6 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"github.com/microsoft/TypeScript/tsc/internal/api/encoder"
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
 	"github.com/microsoft/TypeScript/tsc/internal/astnav"
 	"github.com/microsoft/TypeScript/tsc/internal/json"
@@ -26,7 +25,7 @@ import (
 type probe struct {
 	s    *Session
 	snap float64
-	proj float64
+	proj any // the project's handle
 	out  *os.File
 }
 
@@ -93,6 +92,13 @@ func get(v any, k string) any {
 	return nil
 }
 
+// reqHandle turns a response node handle ("index.kind.#sourceFileID.path") into the request form
+// ("index.#sourceFileID"), as the client does.
+func reqHandle(h any) string {
+	parts := strings.SplitN(h.(string), ".", 4)
+	return parts[0] + "." + parts[2]
+}
+
 func TestTsrsCheckerProbe(t *testing.T) {
 	dir := os.Getenv("TSRS_FX")
 	if dir == "" {
@@ -117,7 +123,7 @@ func TestTsrsCheckerProbe(t *testing.T) {
 	p.snap = get(snap, "snapshot").(float64)
 	for _, pr := range get(snap, "projects").([]any) {
 		if strings.HasPrefix(get(pr, "configFileName").(string), "/p/") {
-			p.proj = get(pr, "handle").(float64)
+			p.proj = get(pr, "handle")
 		}
 	}
 	p.emit("flags", map[string]any{"Value": float64(ast.SymbolFlagsValue), "Type": float64(ast.SymbolFlagsType)})
@@ -209,18 +215,17 @@ func TestTsrsCheckerProbe(t *testing.T) {
 	// D. stale / foreign handles.
 	box, _ := p.call("getTypeAtPosition", p.sp("file", "/p/main.ts", "position", u16(main, "box:")))
 	id := get(box, "id")
-	_, e = p.call("getTypeArguments", map[string]any{"snapshot": p.snap, "project": 0, "type": id})
+	_, e = p.call("getTypeArguments", map[string]any{"snapshot": p.snap, "project": 999999, "type": id})
 	p.emit("err.unknownProject", e)
-	qproj := float64(0)
+	var qproj any
 	for _, pr := range get(snap, "projects").([]any) {
 		if strings.HasPrefix(get(pr, "configFileName").(string), "/q/") {
-			qproj = get(pr, "handle").(float64)
+			qproj = get(pr, "handle")
 		}
 	}
 	r, e := p.call("getTypeArguments", map[string]any{"snapshot": p.snap, "project": qproj, "type": id})
-	// Project handles are process-wide counters; keep the error text stable across fixture runs.
-	e = strings.ReplaceAll(e, fmt.Sprintf("for project %v)", qproj), "for project <handle>)")
-	p.emit("err.foreignProjectType", map[string]any{"r": r, "e": e})
+	// Project handles are process-wide counters: name the q project instead of its number.
+	p.emit("err.foreignProjectType", map[string]any{"r": r, "e": strings.ReplaceAll(e, fmt.Sprintf("project %v)", qproj), "project <q>)")})
 	_, e = p.call("getTypeArguments", p.sp("type", 999999))
 	p.emit("err.unknownType", e)
 	_, e = p.call("getTypeArguments", map[string]any{"snapshot": p.snap + 1000, "project": p.proj, "type": id})
@@ -247,7 +252,7 @@ func TestTsrsCheckerProbe(t *testing.T) {
 	p.emit("afterRelease.fileOwnedParent", e)
 }
 
-func ts2(p *probe, proj float64, t any) any {
+func ts2(p *probe, proj any, t any) any {
 	if t == nil {
 		return nil
 	}
@@ -281,7 +286,7 @@ func TestTsrsCheckerShapes(t *testing.T) {
 		t.Fatal(errs)
 	}
 	p.snap = get(snap, "snapshot").(float64)
-	p.proj = get(get(snap, "projects").([]any)[0], "handle").(float64)
+	p.proj = get(get(snap, "projects").([]any)[0], "handle")
 	firstLine := func(e string) string { return strings.SplitN(e, "\n", 2)[0] }
 	shape := func(label, method string, params map[string]any) any {
 		r, e := p.call(method, params)
@@ -348,8 +353,8 @@ func TestTsrsCheckerShapes(t *testing.T) {
 	shape("baseTypes.none", "getBaseTypes", p.sp("type", get(boxTarget, "id")))
 	boxSym, _ := p.call("getSymbolAtPosition", at("box:"))
 	redSym, _ := p.call("getSymbolAtPosition", at("Red ="))
-	shape("constantValue.none", "getConstantValue", p.sp("location", responseRequestHandle(get(boxSym, "declarations").([]any)[0])))
-	shape("constantValue.number", "getConstantValue", p.sp("location", responseRequestHandle(get(redSym, "declarations").([]any)[0])))
+	shape("constantValue.none", "getConstantValue", p.sp("location", reqHandle(get(boxSym, "declarations").([]any)[0])))
+	shape("constantValue.number", "getConstantValue", p.sp("location", reqHandle(get(redSym, "declarations").([]any)[0])))
 	shape("completions", "getCompletionsAtPosition", p.sp("file", "/p/main.ts", "position", u16(main, "box.value")+4))
 	shape("wellKnownSignatures", "getWellKnownSignatures", p.sp())
 
@@ -476,7 +481,7 @@ func TestTsrsCheckerFlags(t *testing.T) {
 		if i := strings.Index(method, "+prop:"); i >= 0 {
 			method, prop = method[:i], method[i+len("+prop:"):]
 		}
-		sp := map[string]any{"snapshot": snap, "project": proj, "location": nodeRequestHandle(node)}
+		sp := map[string]any{"snapshot": snap, "project": proj, "location": reqHandle(string(nodeHandleFrom(node)))}
 		r, e := p.call(method, sp)
 		if prop != "" && e == "" {
 			p.call("getPropertyOfType", map[string]any{"snapshot": snap, "project": proj, "type": get(r, "id"), "name": prop})
@@ -497,14 +502,4 @@ func TestTsrsCheckerFlags(t *testing.T) {
 			}
 		}
 	}
-}
-
-func nodeRequestHandle(node *ast.Node) string {
-	file := ast.GetSourceFileOfNode(node)
-	return fmt.Sprintf("%d.#%d", encoder.GetNodeIndexTable(file).GetIndex(node), sourceFileNodeID(file))
-}
-
-func responseRequestHandle(value any) string {
-	parts := strings.SplitN(value.(string), ".", 4)
-	return parts[0] + "." + parts[2]
 }

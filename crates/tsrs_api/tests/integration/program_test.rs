@@ -8,7 +8,7 @@ fn arr(v: &Value) -> &Vec<Value> {
     }
 }
 
-fn create_program(s: &tsrs_api::Session, roots: &[String], options: &str) -> (u64, String) {
+fn create_program(s: &tsrs_api::Session, roots: &[String], options: &str) -> (u64, u64) {
     let roots: Vec<String> = roots.iter().map(|r| quote(r)).collect();
     let r = call(
         s,
@@ -22,10 +22,12 @@ fn create_program(s: &tsrs_api::Session, roots: &[String], options: &str) -> (u6
         Value::Number(n) => *n as u64,
         v => panic!("{v:?}"),
     };
-    let id = str_of(get(&r, "operation.createdPrograms.0"));
-    assert!(arr(get(&r, "projects")).iter().any(|p| str_of(get(p, "id")) == id));
-    let id = project_handle(&r);
-    (snapshot, id)
+    let id = str_of(get(&r, "operation.createdPrograms.0")).to_string();
+    let project = arr(get(&r, "projects"))
+        .iter()
+        .find(|p| str_of(get(p, "id")) == id)
+        .expect("created program's project");
+    (snapshot, num_of(get(project, "handle")))
 }
 
 #[test]
@@ -100,7 +102,8 @@ fn create_program_reports_non_composite_project_reference_without_config_file() 
         Value::Number(n) => *n as u64,
         value => panic!("{value:?}"),
     };
-    let project = project_handle(&response);
+    let project =
+        project_handle(&s, snapshot, str_of(get(&response, "operation.createdPrograms.0")));
     let diagnostics = call(
         &s,
         "getProgramDiagnostics",
@@ -186,9 +189,12 @@ fn create_program_diagnostics_emit_release() {
             .contains("declare const a: number")
     );
 
-    let e =
-        call_err(&s, "getSemanticDiagnostics", &format!("{{\"snapshot\":{snap},\"project\":0}}"));
-    assert!(e.starts_with("api: client error: project 0 not found"), "{e}");
+    let e = call_err(
+        &s,
+        "getSemanticDiagnostics",
+        &format!("{{\"snapshot\":{snap},\"project\":4294967295}}"),
+    );
+    assert!(e.starts_with("api: client error: project 4294967295 not found"), "{e}");
     assert_eq!(call(&s, "release", &format!("{{\"snapshot\":{snap}}}")), Value::Bool(true));
     let e = call_err(&s, "getSourceFileNames", &format!("{{{sp}}}"));
     assert_eq!(e, format!("api: client error: snapshot {snap} not found"));
@@ -230,9 +236,9 @@ fn configured_project_update_and_retained_old_snapshot() {
         Value::Number(n) => *n as u64,
         _ => unreachable!(),
     };
-    let project = project_handle(&r);
+    let project_id = str_of(get(&r, "projects.0.id")).to_string();
+    let project = num_of(get(&r, "projects.0.handle"));
     assert_eq!(str_of(get(&r, "projects.0.configFileName")), cfg);
-    let project_id = str_of(get(&r, "projects.0.id"));
     assert_eq!(get(&r, "projects.0.parsedCommandLine.options.strict"), &Value::Bool(true));
     assert!(
         matches!(get(&r, "projects.0"), Value::Object(o) if !o.contains_key("rootFiles") && !o.contains_key("compilerOptions"))
@@ -243,7 +249,8 @@ fn configured_project_update_and_retained_old_snapshot() {
         "getDefaultProjectForFile",
         &format!("{{\"snapshot\":{snap1},\"file\":{}}}", quote(&a)),
     );
-    assert_eq!(json::marshal(get(&dp, "handle")).unwrap(), project);
+    assert_eq!(str_of(get(&dp, "id")), project_id);
+    assert_eq!(num_of(get(&dp, "handle")), project);
     let sp1 = format!("\"snapshot\":{snap1},\"project\":{project}");
     assert_eq!(call(&s, "getSemanticDiagnostics", &format!("{{{sp1}}}")), Value::Array(vec![]));
 
@@ -263,7 +270,7 @@ fn configured_project_update_and_retained_old_snapshot() {
     };
     assert_ne!(snap1, snap2);
     let changed = match get(&r2, "changes.changedProjects") {
-        Value::Object(o) => get(o.get(project_id).expect("project changes"), "changedFiles"),
+        Value::Object(o) => get(o.get(&project_id).expect("project changes"), "changedFiles"),
         v => panic!("{v:?}"),
     };
     assert_eq!(arr(changed).len(), 1);
@@ -309,8 +316,7 @@ fn malformed_snapshot_params_are_bounded_errors() {
         "createSnapshot",
         r#"{"createPrograms":[{"rootFiles":[],"compilerOptions":{"target":"es5"}}]}"#,
     );
-    // RawCompilerOptions accepts the JSON string, then Go's enum conversion panics during Finalize.
-    assert!(e.starts_with("panic: interface conversion:"), "{e}");
+    assert!(e.starts_with("api: invalid request"), "{e}");
     let e = call_err(
         &s,
         "createSnapshot",
@@ -388,7 +394,7 @@ fn config_file_parsing_diagnostics_round_trip() {
         Value::Number(n) => *n as u64,
         _ => unreachable!(),
     };
-    let project = project_handle(&r);
+    let project = project_handle(&s, snap, str_of(get(&r, "operation.createdPrograms.0")));
     let d = call(
         &s,
         "getConfigFileParsingDiagnostics",
@@ -425,7 +431,7 @@ fn open_projects_with_circular_extends_report_circularity() {
         &format!(
             r#"{{"snapshot":{},"project":{}}}"#,
             json::marshal(snapshot).unwrap(),
-            json::marshal(get(project, "handle")).unwrap()
+            num_of(get(project, "handle"))
         ),
     );
     let codes: Vec<Value> =
@@ -445,7 +451,7 @@ fn config_file_names_and_source_file_metadata() {
         Value::Number(n) => *n as u64,
         _ => unreachable!(),
     };
-    let project = project_handle(&r);
+    let project = num_of(get(&r, "projects.0.handle"));
     let sp = format!("\"snapshot\":{snap},\"project\":{project}");
     let names = call(&s, "getConfigFileNames", &format!("{{{sp}}}"));
     assert_eq!(names, Value::Array(vec![Value::String(cfg), Value::String(base)]));
@@ -494,6 +500,33 @@ fn no_emit_on_error_reports_diagnostics_without_output() {
     assert!(!std::path::Path::new(&dir.path("out/a.js")).exists());
     let out = call(&s, "emitToString", &format!("{{{sp}}}"));
     assert_eq!(get(&out, "emitSkipped"), &Value::Bool(true));
+}
+
+/// session.go `handleEmit`, `emitToOutput` and `transpileOutput` run under the request's context: once it is
+/// cancelled, emit writes nothing and the request fails with the context's error (Go's `emitProgram`).
+#[test]
+fn cancelled_request_writes_no_emit_output() {
+    let dir = TempDir::new("cancelled-emit");
+    let a = dir.write("a.ts", "export const a = 1;\n");
+    let s = session(&dir.dir(), false);
+    let (snap, project) =
+        create_program(&s, &[a], &format!("{{\"outDir\":{}}}", quote(&dir.path("out"))));
+    let sp = format!("\"snapshot\":{snap},\"project\":{project}");
+    let (ctx, cancel) = tsrs_core::context::Context::background().with_cancel();
+    cancel.call();
+    let cancelled = |method: &str, params: &str| {
+        tsrs_api::session::with_request_context(&ctx, || call_err(&s, method, params))
+    };
+    let e = cancelled("emit", &format!("{{{sp}}}"));
+    assert!(e.contains("context canceled"), "{e}");
+    assert!(!std::path::Path::new(&dir.path("out/a.js")).exists());
+    let e = cancelled("emitToString", &format!("{{{sp}}}"));
+    assert!(e.contains("context canceled"), "{e}");
+    let e = cancelled("transpileModule", r#"{"input":"export const b = 2;"}"#);
+    assert!(e.contains("context canceled"), "{e}");
+    // The same requests outside a cancelled request context still emit.
+    call(&s, "emit", &format!("{{{sp}}}"));
+    assert!(std::path::Path::new(&dir.path("out/a.js")).exists());
 }
 
 /// Inferred project rebuilt while opening several `node_modules` files (a program is replaced, and its shared

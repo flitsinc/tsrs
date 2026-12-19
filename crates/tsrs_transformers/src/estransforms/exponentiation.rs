@@ -52,18 +52,17 @@ impl ExponentiationTransformer {
             OuterExpressionKinds::Parentheses | OuterExpressionKinds::PartiallyEmittedExpressions,
         );
         let right = self.visitor().visit_node(Some(b.right.get())).unwrap();
-        let mut expression_temp = None;
-        let mut obj_expr = None;
+        let mut expression_temp: Option<P<Node>> = None;
+        let mut obj_expr: Option<P<Node>> = None;
         if ast::is_access_expression(left) {
-            let expression = left.expression().unwrap();
-            expression_temp = Some(expression);
-            obj_expr = Some(expression);
-            if expression.kind() != Kind::SuperKeyword {
+            expression_temp = left.expression();
+            obj_expr = expression_temp;
+            if expression_temp.unwrap().kind() != Kind::SuperKeyword {
                 let temp = f.new_temp_variable();
-                self.emit_context().add_variable_declaration(temp);
                 expression_temp = Some(temp);
-                let assignment = f.new_assignment_expression(temp, expression);
-                assignment.set_loc(expression.loc());
+                self.emit_context().add_variable_declaration(temp);
+                let assignment = f.new_assignment_expression(temp, left.expression().unwrap());
+                assignment.set_loc(left.expression().unwrap().loc());
                 obj_expr = Some(assignment);
             }
         }

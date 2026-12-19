@@ -33,7 +33,8 @@ pub fn node_data_type(node: P<Node>) -> u32 {
     }
 }
 
-/// Go `getChildrenPropertyMask`: one bit per encoded child property, in visitor order.
+/// Go `getChildrenPropertyMask`: one bit per encoded child property, in member order (the visitor order too,
+/// except for `JSDocParameterTag` and `JSDocPropertyTag`, whose visitor order depends on `IsNameFirst`).
 pub fn children_property_mask(node: P<Node>) -> u8 {
     match node.kind() {
         Kind::QualifiedName => {
@@ -1308,7 +1309,6 @@ impl Decoder<'_> {
             | Kind::ConstructorKeyword
             | Kind::DeclareKeyword
             | Kind::GetKeyword
-            | Kind::ImmediateKeyword
             | Kind::InferKeyword
             | Kind::IsKeyword
             | Kind::KeyOfKeyword
@@ -2307,12 +2307,7 @@ impl Decoder<'_> {
                 f.new_jsx_expression(dot_dot_dot_token, expression)
             }
             Kind::SyntaxList => {
-                if !child_indices.is_empty() {
-                    return Err(DecodeError::GoDecoderPanic(
-                        "runtime error: index out of range [0] with length 0".to_string(),
-                    ));
-                }
-                let children: &'static [P<Node>] = &[];
+                let children = self.raw_node_list(child_indices)?;
                 f.new_syntax_list(children)
             }
             Kind::JSDoc => {
@@ -2581,12 +2576,7 @@ impl Decoder<'_> {
             }
             Kind::JSDocTypeLiteral => {
                 let is_array_type = common_data & 1 != 0;
-                if !child_indices.is_empty() {
-                    return Err(DecodeError::GoDecoderPanic(
-                        "runtime error: index out of range [0] with length 0".to_string(),
-                    ));
-                }
-                let jsdoc_property_tags: &'static [P<Node>] = &[];
+                let jsdoc_property_tags = self.raw_node_list(child_indices)?;
                 f.new_jsdoc_type_literal(jsdoc_property_tags, is_array_type)
             }
             Kind::JSDocParameterTag | Kind::JSDocPropertyTag => {

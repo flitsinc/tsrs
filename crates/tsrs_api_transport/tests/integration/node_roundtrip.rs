@@ -14,33 +14,34 @@ fn pinned_node_clients_round_trip() {
         .map_or_else(|| manifest.join("../../ts-ref"), PathBuf::from);
     let client = ts_ref.join("packages/typescript/src/api/sync/client.ts");
     let node_ok = Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success());
-    let commit = "e2bc2bcb838e60fd44c02f0b224b8201a4d7ff5b";
+    let commit = "715a8bf8d11b6ffac48be74167ea8caefa09e7a7";
     assert!(
         node_ok,
         "missing dependency: `node` (>= 22.6) is not on PATH. Install Node 24, or run the Rust-only tests with \
          `cargo test -p tsrs_api_transport --test integration -- --skip node_roundtrip`."
     );
     assert!(
-        client.exists()
-            && ts_ref.join("packages/typescript/enums/checkFlags.js").exists()
-            && ts_ref.join("packages/typescript/vendor/vscode-jsonrpc").exists(),
+        client.exists() && ts_ref.join("packages/typescript/vendor/vscode-jsonrpc").exists(),
         "missing dependency: pinned TypeScript client not found at {}. Check out microsoft/TypeScript {commit} into \
          <workspace>/ts-ref (or set TSRS_TS_REF), e.g.\n  git -C ts-ref init && git -C ts-ref remote add origin \
          https://github.com/microsoft/TypeScript.git && git -C ts-ref fetch --depth 1 --filter=blob:none origin {commit} && \
-         git -C ts-ref sparse-checkout set packages/typescript/src packages/typescript/enums packages/typescript/lib packages/typescript/vendor && \
+         git -C ts-ref sparse-checkout set packages/typescript/src packages/typescript/enums packages/typescript/lib \
+         packages/typescript/vendor && \
          git -C ts-ref checkout FETCH_HEAD",
         client.display()
     );
-    // cargo test builds examples next to the test's deps directory.
+    // cargo test uplifts examples to `<profile>/examples`, an ancestor of the test binary's directory in both the
+    // `<profile>/deps` and the `<profile>/build/<package>/<hash>/out` build-dir layouts.
     let exe = std::env::current_exe().unwrap();
+    let server_name = format!("transport_test_server{}", std::env::consts::EXE_SUFFIX);
     let server = exe
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples")
-        .join(format!("transport_test_server{}", std::env::consts::EXE_SUFFIX));
-    assert!(server.exists(), "example server not built at {}", server.display());
+        .ancestors()
+        .skip(1)
+        .map(|dir| dir.join("examples").join(&server_name))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| {
+            panic!("example server {server_name} not built above {}", exe.display())
+        });
     let output = Command::new("node")
         .args([
             "--conditions=@typescript/source",

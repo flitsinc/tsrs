@@ -240,7 +240,8 @@ impl NodeBuilderImpl {
             let mut member_symbol: Option<P<Symbol>> = None;
             let member_name = m.name();
             if let Some(member_name) = member_name
-                && let Some(sym) = self.id_to_symbol.borrow().get(&member_name).copied()
+                && let Some(id_to_symbol) = self.id_to_symbol
+                && let Some(sym) = id_to_symbol.borrow().get(&member_name).copied()
             {
                 member_symbol = Some(sym);
             }
@@ -355,7 +356,7 @@ impl NodeBuilderImpl {
             self.signature_to_signature_declaration_helper(c, sig, Kind::CallSignature, None)
         }));
         // Properties, filtering inherited
-        let properties = resolved.properties(c);
+        let properties = c.get_properties(interface_type);
         let filtered_props =
             Self::filter_inherited_properties(c, interface_type, base_types, properties);
         members = self.serialize_properties_with_truncation(c, &filtered_props, &members);

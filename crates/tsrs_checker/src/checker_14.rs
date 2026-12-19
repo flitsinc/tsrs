@@ -299,8 +299,10 @@ impl Checker {
     fn get_simplified_conditional_type_worker(&mut self, t: P<Type>, writing: bool) -> P<Type> {
         let check_type = t.as_conditional_type().check_type.get().unwrap();
         let extends_type = t.as_conditional_type().extends_type.get().unwrap();
-        let true_type = self.get_true_type_from_conditional_type(t);
-        let false_type = self.get_false_type_from_conditional_type(t);
+        let Some((true_type, false_type)) = self.get_simplification_branch_types(t, check_type)
+        else {
+            return t;
+        };
         // Simplifications for types of the form `T extends U ? T : never` and `T extends U ? never : T`.
         if false_type.flags().intersects(TypeFlags::Never)
             && self.get_actual_type_variable(true_type) == self.get_actual_type_variable(check_type)
@@ -331,6 +333,109 @@ impl Checker {
             }
         }
         t
+    }
+
+    /// The branch types `get_simplified_conditional_type_worker` tests, or `None` when neither simplification can
+    /// apply. Go and the default mode resolve both branches up front. Under `lazy_members` (fast preset only: the
+    /// skipped instantiations lower the counter that places TS2589) the false type comes first and the true type only
+    /// when it can still match. An anonymous or class/interface true type never can; reference, mapped and
+    /// reverse-mapped types can instantiate to `never`, so they are not skipped
+    /// (`testdata/regressions/simplified-conditional-mapped-never`). A literal `: never` false branch keeps Go's
+    /// order of instantiation.
+    fn get_simplification_branch_types(
+        &mut self,
+        t: P<Type>,
+        check_type: P<Type>,
+    ) -> Option<(P<Type>, P<Type>)> {
+        if !self.lazy_members {
+            let true_type = self.get_true_type_from_conditional_type(t);
+            return Some((true_type, self.get_false_type_from_conditional_type(t)));
+        }
+        let d = t.as_conditional_type();
+        let resolved_true = d.resolved_true_type.get();
+        let resolved_false = d.resolved_false_type.get();
+        if let (Some(true_type), Some(false_type)) = (resolved_true, resolved_false) {
+            return Some((true_type, false_type));
+        }
+        let Some(actual_check) = Self::actual_type_variable_without_interning(check_type) else {
+            let true_type = self.get_true_type_from_conditional_type(t);
+            return Some((true_type, self.get_false_type_from_conditional_type(t)));
+        };
+        let node = d.root.get().unwrap().node.get().unwrap().as_conditional_type_node();
+        // Kept so the true type is instantiated from it below without resolving the node again.
+        let mut raw_true = None;
+        if !actual_check.flags().intersects(TypeFlags::Object) {
+            let true_is_object = if let Some(true_type) = resolved_true {
+                true_type.flags().intersects(TypeFlags::Object)
+            } else {
+                let raw = self.get_type_from_type_node(node.true_type);
+                raw_true = Some(raw);
+                raw.flags().intersects(TypeFlags::Object)
+                    && raw
+                        .object_flags()
+                        .intersects(ObjectFlags::Anonymous | ObjectFlags::ClassOrInterface)
+                    && !raw.object_flags().intersects(ObjectFlags::ReverseMapped)
+            };
+            if true_is_object {
+                if resolved_false.is_none() {
+                    self.get_type_from_type_node(node.false_type);
+                }
+                return None;
+            }
+        }
+        if resolved_false.is_none()
+            && ast::skip_type_parentheses(node.false_type).kind() == Kind::NeverKeyword
+        {
+            let true_type = self.get_true_type_from_conditional_type_raw(t, raw_true);
+            return Some((true_type, self.get_false_type_from_conditional_type(t)));
+        }
+        let false_type = self.get_false_type_from_conditional_type(t);
+        if !false_type.flags().intersects(TypeFlags::Never)
+            && let Some(actual_false) = Self::actual_type_variable_without_interning(false_type)
+            && actual_false != actual_check
+        {
+            return None;
+        }
+        Some((self.get_true_type_from_conditional_type_raw(t, raw_true), false_type))
+    }
+
+    /// `get_true_type_from_conditional_type`, reusing the true type node's type when the caller already resolved it.
+    fn get_true_type_from_conditional_type_raw(
+        &mut self,
+        t: P<Type>,
+        raw_true: Option<P<Type>>,
+    ) -> P<Type> {
+        let d = t.as_conditional_type();
+        match (d.resolved_true_type.get(), raw_true) {
+            (Some(true_type), _) => true_type,
+            (None, Some(raw_true)) => {
+                let true_type = self.instantiate_type(raw_true, d.mapper.get());
+                d.resolved_true_type.set(Some(true_type));
+                true_type
+            }
+            (None, None) => self.get_true_type_from_conditional_type(t),
+        }
+    }
+
+    /// `get_actual_type_variable` when it cannot allocate: `None` where it would intern an indexed access over
+    /// substitution types, so a caller that wants to evaluate it earlier than Go does can fall back to Go's order.
+    fn actual_type_variable_without_interning(t: P<Type>) -> Option<P<Type>> {
+        if t.flags().intersects(TypeFlags::Substitution) {
+            return Self::actual_type_variable_without_interning(
+                t.as_substitution_type().base_type.get().unwrap(),
+            );
+        }
+        if t.flags().intersects(TypeFlags::IndexedAccess) {
+            let indexed_access = t.as_indexed_access_type();
+            let object_type = indexed_access.object_type.get().unwrap();
+            let index_type = indexed_access.index_type.get().unwrap();
+            if Self::actual_type_variable_without_interning(object_type) != Some(object_type)
+                || Self::actual_type_variable_without_interning(index_type) != Some(index_type)
+            {
+                return None;
+            }
+        }
+        get_non_distributed_type_parameter(t)
     }
 
     // Invokes union simplification logic to determine if an intersection is considered empty as a union constituent
@@ -1178,11 +1283,12 @@ impl Checker {
                                     }
                                 } else if helper
                                     .intersects(ExternalEmitHelpers::RewriteRelativeImportExtension)
-                                    && !self
-                                        .program
-                                        .as_module_specifier_generation_host()
-                                        .content_mapper_extension_rewrites()
-                                        .is_empty()
+                                    && tsrs_core::tspath::has_runtime_extension_rewrites(
+                                        &self
+                                            .program
+                                            .as_module_specifier_generation_host()
+                                            .content_mapper_extension_rewrites(),
+                                    )
                                     && !self.has_signature_with_arity_greater_than(symbol, 3)
                                 {
                                     self.error(Some(location), &diagnostics::THIS_SYNTAX_REQUIRES_AN_IMPORTED_HELPER_NAMED_1_WITH_2_PARAMETERS_WHICH_IS_NOT_COMPATIBLE_WITH_THE_ONE_IN_0_CONSIDER_UPGRADING_YOUR_VERSION_OF_0, &[&EXTERNAL_HELPERS_MODULE_NAME_TEXT, &name, &4]);
@@ -1887,11 +1993,36 @@ impl Checker {
     }
 
     // checker.go:29623
+    /// tsrs: the same texts and types give the same type, so the result is remembered (Go builds it again: for a
+    /// union placeholder, the union of every combination). Only a call without side effects is (`effect_free_since`):
+    /// a mapped type with an `as` clause among `types` instantiates its name type every time, and can report TS2589 or
+    /// TS2590 while the result is still `string`, and reducing the union of combinations relates string literals to
+    /// `string & T` placeholders, which can read an interface whose base types are still being resolved. Nothing is
+    /// stored while any base types are being resolved: a cycle's base types stay provisional until
+    /// `canonicalize_base_type_cycles` runs, after the inner `get_base_types` has returned. An error result is not
+    /// stored either, so a later call reports it again.
     pub(crate) fn get_template_literal_type(
         &mut self,
         texts: &[&str],
         types: &[P<Type>],
     ) -> P<Type> {
+        let key = get_template_type_key(texts, types);
+        if let Some(t) = self.template_literal_results.get(&key) {
+            return t;
+        }
+        let mark = self.effect_mark();
+        let result = self.get_template_literal_type_uncached(texts, types);
+        if self.effect_free_since(mark, Some(result))
+            && self.base_types_depth == 0
+            && !result.flags().intersects(TypeFlags::Any)
+        {
+            self.template_literal_results.insert(key, result);
+        }
+        result
+    }
+
+    /// Combinations of a union placeholder recurse here, so only the whole union is remembered.
+    fn get_template_literal_type_uncached(&mut self, texts: &[&str], types: &[P<Type>]) -> P<Type> {
         let union_index =
             find_index(types, |t| t.flags().intersects(TypeFlags::Never | TypeFlags::Union));
         if let Some(union_index) = union_index {
@@ -1903,7 +2034,7 @@ impl Checker {
             return self
                 .map_type(types[union_index], |c, t| {
                     replaced[union_index] = t;
-                    Some(c.get_template_literal_type(texts, &replaced))
+                    Some(c.get_template_literal_type_uncached(texts, &replaced))
                 })
                 .unwrap();
         }
@@ -1929,6 +2060,7 @@ impl Checker {
             new_texts: Vec::new(),
             sb: std::mem::take(sb),
             text_length: 0,
+            measured: 0,
             too_large: false,
         };
         state.sb.push_str(texts[0]);
@@ -2028,7 +2160,8 @@ struct TemplateSpansState {
     new_types: Vec<P<Type>>,
     new_texts: Vec<String>,
     sb: String,
-    text_length: usize, // combined length of the segments already moved into newTexts
+    text_length: usize, // Go bytes counted across completed segments and the measured prefix of sb
+    measured: usize,    // bytes of sb already accounted for, in the cooked representation
     too_large: bool,
 }
 
@@ -2057,13 +2190,21 @@ fn add_template_spans(
         } else if c.is_generic_index_type(t) || c.is_pattern_literal_placeholder_type(t) {
             state.new_types.push(t);
             state.new_texts.push(stringutil::combine_surrogate_pairs(&state.sb).into_owned());
-            state.text_length += state.sb.len();
+            state.text_length += stringutil::js_string_wire_len(&state.sb[state.measured..]);
+            state.measured = 0;
             state.sb.clear();
             state.sb.push_str(texts[i + 1]);
         } else {
             return false;
         }
-        if state.text_length + state.sb.len() > MAX_TEMPLATE_LITERAL_TYPE_LENGTH
+        // The internal encoding can be wider than Go's. Only measure near the
+        // limit, and never rescan the prefix when more spans are appended.
+        if state.text_length + (state.sb.len() - state.measured) > MAX_TEMPLATE_LITERAL_TYPE_LENGTH
+        {
+            state.text_length += stringutil::js_string_wire_len(&state.sb[state.measured..]);
+            state.measured = state.sb.len();
+        }
+        if state.text_length > MAX_TEMPLATE_LITERAL_TYPE_LENGTH
             || state.new_types.len() > MAX_TEMPLATE_LITERAL_TYPE_SPANS
         {
             state.too_large = true;
@@ -2979,6 +3120,8 @@ impl Checker {
         {
             // Not the final contextual type (flow memo).
             self.flow_memo.taint(0);
+            self.shared_track.events |= 2; // sharedresults.rs
+            self.note_call_reentry(call_target);
             self.resolving_signature
         } else {
             self.get_resolved_signature(call_target, None, CheckMode::Normal)

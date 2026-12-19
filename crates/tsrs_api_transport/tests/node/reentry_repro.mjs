@@ -55,7 +55,7 @@ async function child(exe, mode, scenario) {
     let nested;
     const isAsync = mode === "async";
     const req = (m, params) => client.apiRequest(m, params);
-    const firstProject = r => r.projects[0].handle;
+    const firstProject = r => r.projects[0].id;
     let previous;
     let orchestrator;
     const isBuild = scenario.endsWith("DuringBuild");

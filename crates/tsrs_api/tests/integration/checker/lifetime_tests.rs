@@ -392,7 +392,11 @@ fn released_snapshot_checker_memory_is_poisoned() {
     let Value::Number(id) = get(&t, "id") else { panic!() };
     let (flags, before) = {
         let sd = session.snapshot_data(snap as u64).unwrap();
-        let ty = sd.checker_state.registry.resolve_type(project as u64, id as u32, None).unwrap();
+        let ty = sd
+            .checker_state
+            .registry
+            .resolve_type(tsrs_project::Handle(project as u64), id as u32, None)
+            .unwrap();
         (ty.flags.as_ptr().cast::<u32>(), ty.flags.get().bits())
     };
     let poison_word = u32::from_ne_bytes([0xA5; 4]);

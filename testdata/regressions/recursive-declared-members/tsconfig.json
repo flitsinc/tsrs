@@ -1,4 +1,0 @@
-{
-  "compilerOptions": { "strict": true, "noEmit": true, "target": "ESNext" },
-  "files": ["index.ts"]
-}

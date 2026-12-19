@@ -2,7 +2,7 @@ use crate::common::*;
 use tsrs_api::{Handler, Response};
 use tsrs_core::json::{self, Value};
 
-fn program(s: &tsrs_api::Session, root: &str) -> (u64, String) {
+fn program(s: &tsrs_api::Session, root: &str) -> (u64, u64) {
     let r = call(
         s,
         "createSnapshot",
@@ -15,7 +15,7 @@ fn program(s: &tsrs_api::Session, root: &str) -> (u64, String) {
         Value::Number(n) => *n as u64,
         _ => unreachable!(),
     };
-    (snap, project_handle(&r))
+    (snap, project_handle(s, snap, str_of(get(&r, "operation.createdPrograms.0"))))
 }
 
 #[test]
@@ -134,6 +134,13 @@ fn get_symbol_of_declaration_uses_cached_file_node_index() {
     assert_eq!(get(&from_declaration, "name"), get(&symbol, "name"));
     assert_eq!(get(&from_declaration, "reference"), get(&symbol, "reference"));
 
+    // A node without a binder symbol (the function body) answers null instead of an error.
+    let sd = s.snapshot_data(snapshot).unwrap();
+    let source = sd.get_program(tsrs_project::Handle(project)).unwrap().get_source_file(&file);
+    let body = source.unwrap().statements().nodes()[0].body().unwrap();
+    let body_index = tsrs_api_codec::build_node_index_table(source.unwrap().get()).get_index(body);
+    assert_eq!(call(&s, "getSymbolOfDeclaration", &lookup(body_index)), Value::Null);
+
     let zero = call_err(&s, "getSymbolOfDeclaration", &lookup(0));
     assert!(zero.contains("declaration node index 0 is out of range"), "{zero}");
     let outside = call_err(&s, "getSymbolOfDeclaration", &lookup(u32::MAX));
@@ -158,7 +165,7 @@ fn get_config_source_file_root_and_extended_repeatedly() {
         Value::Number(n) => *n as u64,
         _ => unreachable!(),
     };
-    let project = project_handle(&r);
+    let project = num_of(get(&r, "projects.0.handle"));
     let req =
         |f: &str| format!("{{\"snapshot\":{snap},\"project\":{},\"file\":{}}}", project, quote(f));
     let get_bin =
@@ -177,4 +184,56 @@ fn get_config_source_file_root_and_extended_repeatedly() {
         tsrs_api_codec::decode_source_file(&again).expect("decodes");
     }
     assert_eq!(get_bin(&dir.path("other.json")), [] as [u8; 0]);
+}
+
+// Go session.go handleTypeToTypeNode (since 0b0aeb31e): a type the node builder cannot name has no type node, which
+// binary responses send as an empty RawBinary (the sync client's `undefined`) instead of `null`; JSON responses and
+// batches still send `null`.
+#[test]
+fn type_to_type_node_without_a_node() {
+    const TEXT: &str = "export const x = new (class { a = 1; })();\nexport const y = 1;\n";
+    let dir = TempDir::new("ttn");
+    let main = dir.write("main.ts", TEXT);
+    for binary in [true, false] {
+        let s = session(&dir.dir(), binary);
+        let (snap, project) = program(&s, &main);
+        let sp = format!("\"snapshot\":{snap},\"project\":{project}");
+        let file = s
+            .snapshot_data(snap)
+            .unwrap()
+            .get_program(tsrs_project::Handle(project))
+            .unwrap()
+            .get_source_file(&main)
+            .unwrap();
+        let location = quote(&format!("1.#{}", tsrs_ast::get_node_id(file.as_node()).0));
+        let type_to_type_node = |name: &str| {
+            let position = TEXT.find(&format!("{name} =")).unwrap();
+            let ty = call(
+                &s,
+                "getTypeAtPosition",
+                &format!("{{{sp},\"file\":{},\"position\":{position}}}", quote(&main)),
+            );
+            format!("{{{sp},\"type\":{},\"location\":{location}}}", num_of(get(&ty, "id")))
+        };
+
+        let params = type_to_type_node("x");
+        let response = s.handle_request("typeToTypeNode", params.as_bytes()).unwrap();
+        if binary {
+            assert_eq!(response, Response::Binary(Vec::new()));
+        } else {
+            assert_eq!(response, Response::Json("null".to_string()));
+        }
+        let batch = call(
+            &s,
+            "batchRequests",
+            &format!("{{\"requests\":[{{\"method\":\"typeToTypeNode\",\"params\":{params}}}]}}"),
+        );
+        assert_eq!(get(&batch, "responses.0.result"), &Value::Null);
+
+        // A nameable type still has a node.
+        match s.handle_request("typeToTypeNode", type_to_type_node("y").as_bytes()).unwrap() {
+            Response::Binary(data) => assert!(binary && !data.is_empty()),
+            Response::Json(text) => assert!(!binary && text.starts_with("{\"data\":"), "{text}"),
+        }
+    }
 }

@@ -6,6 +6,7 @@
 
 use tsrs_core::json::{JsonMap, Value};
 use tsrs_lsproto::DocumentUri;
+use tsrs_project::Handle;
 
 use super::host::{CheckerError, CheckerResult};
 
@@ -178,8 +179,8 @@ impl<'a> Params<'a> {
     }
 
     /// Go `project.Handle` (a uint64; missing → 0).
-    pub(crate) fn project(&self) -> CheckerResult<tsrs_project::Handle> {
-        self.u64_typed("project", "project.Handle")
+    pub(crate) fn project(&self) -> CheckerResult<Handle> {
+        self.u64_typed("project", "project.Handle").map(Handle)
     }
 
     /// Go `DocumentIdentifier` field: a missing field is the zero value (empty file name), but an
@@ -254,8 +255,16 @@ impl DocumentIdentifier {
                     None => Err(CheckerError::invalid(format!(
                         "cannot unmarshal into Go api.DocumentIdentifier within \"{pointer}\": DocumentIdentifier: object must contain uri"
                     ))),
+                    // proto.go: the uri decodes as an lsproto.DocumentUri (its normalization and validation).
                     Some(Value::String(uri)) if !uri.is_empty() => {
-                        Ok(DocumentIdentifier { file_name: String::new(), uri: uri.clone() })
+                        match DocumentUri::from_json_string(uri) {
+                            Ok(uri) => {
+                                Ok(DocumentIdentifier { file_name: String::new(), uri: uri.0 })
+                            }
+                            Err(err) => Err(CheckerError::invalid(format!(
+                                "cannot unmarshal into Go lsproto.DocumentUri within \"{pointer}\": {err}"
+                            ))),
+                        }
                     }
                     Some(_) => Err(CheckerError::invalid(format!(
                         "cannot unmarshal into Go api.DocumentIdentifier within \"{pointer}\": DocumentIdentifier: uri must be a non-empty string"
@@ -273,12 +282,13 @@ impl DocumentIdentifier {
         )))
     }
 
-    /// Go `DocumentIdentifier.ToFileName`.
-    pub(crate) fn to_file_name(&self) -> String {
+    /// Go `DocumentIdentifier.ToFileName`: a file name is rooted with
+    /// `tspath.ToRootedFilePath(fileName, cwd)`.
+    pub(crate) fn to_file_name(&self, cwd: &str) -> String {
         if !self.uri.is_empty() {
             return DocumentUri(self.uri.clone()).file_name();
         }
-        self.file_name.clone()
+        tsrs_core::tspath::to_rooted_path(&self.file_name, cwd)
     }
 
     /// Go `DocumentIdentifier.String` (used in error messages).
@@ -297,7 +307,7 @@ pub struct SymbolReference<'a> {
     pub(crate) kind: u32,
     pub(crate) file: Option<&'a Value>,
     pub(crate) snapshot: u64,
-    pub(crate) project: tsrs_project::Handle,
+    pub(crate) project: Handle,
     pub(crate) id: u64,
 }
 

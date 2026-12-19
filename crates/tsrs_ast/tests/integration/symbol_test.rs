@@ -217,38 +217,53 @@ fn index_finds_every_key_through_growth_and_deletes() {
 }
 
 #[test]
-fn member_layout_table_reuse_keeps_clones_and_positions_independent() {
-    for count in [2, 40] {
-        let table = SymbolTable::new();
-        let names: Vec<&'static str> =
-            (0..count).map(|i| &*Box::leak(format!("member{i}").into_boxed_str())).collect();
-        let original: Vec<_> =
-            names.iter().map(|&name| Symbol::new(SymbolFlags::Property, name)).collect();
-        for (i, (&name, &symbol)) in names.iter().zip(&original).enumerate() {
-            assert!(table.add_if_absent(name, symbol));
-            assert!(!table.add_if_absent(name, Symbol::new(SymbolFlags::Property, "other")));
-            assert_eq!(table.find(name), Some(i));
-            assert_eq!(table.symbol_at(i), symbol);
+fn reserve_and_insert_if_absent_preserve_order_and_existing_symbols() {
+    let table = SymbolTable::with_capacity_value(2);
+    let mut expected = Vec::new();
+    for batch in 0..4 {
+        table.reserve(20);
+        for i in 0..20 {
+            let id = batch * 20 + i;
+            let name: &'static str = Box::leak(format!("sym_{id}").into_boxed_str());
+            let sym = Symbol::new(SymbolFlags::Property, name);
+            assert_eq!(table.insert_if_absent(name, sym), Ok(id));
+            expected.push((name, sym));
+            let dup = Symbol::new(SymbolFlags::Property, name);
+            assert_eq!(table.insert_if_absent(name, dup), Err((id, sym)));
         }
-        let cloned = table.clone_table();
+    }
+    assert_eq!(table.entries(), expected);
+}
+
+#[test]
+fn cleared_table_refills_in_insertion_order_and_finds_only_new_keys() {
+    // The member-layout scratch table: filled past the linear limit (indexed), cleared, refilled with other names.
+    let table = SymbolTable::with_capacity_value(0);
+    let name = |prefix: &str, i: usize| -> &'static str {
+        Box::leak(format!("{prefix}{i}").into_boxed_str())
+    };
+    let old: Vec<&'static str> = (0..40).map(|i| name("old", i)).collect();
+    for &n in &old {
+        table.set(n, Symbol::new(SymbolFlags::Property, n));
+    }
+    table.clear();
+    assert!(table.is_empty());
+    for (round, count) in [(0, 20), (1, 5)] {
+        let mut expected = Vec::new();
+        for i in 0..count {
+            let n = name(&format!("new{round}_"), i);
+            let symbol = Symbol::new(SymbolFlags::Property, n);
+            assert_eq!(table.insert_if_absent(n, symbol), Ok(i));
+            expected.push((n, symbol));
+        }
+        assert_eq!(table.entries(), expected);
+        assert_eq!(table.clone_value().entries(), expected);
+        for &(n, symbol) in &expected {
+            assert!(table.lookup(n) == Some(symbol), "{n}");
+        }
+        for &n in &old {
+            assert!(table.lookup(n).is_none(), "{n}");
+        }
         table.clear();
-        assert!(table.is_empty());
-        for &name in &names {
-            assert!(table.find(name).is_none());
-        }
-        // A later layout can be smaller than the previous indexed table. Its clone must rebuild
-        // a lookup filter from the live entries, while preserving aliased keys and insertion order.
-        let aliased = Symbol::new(SymbolFlags::Property, "different");
-        assert!(table.add_if_absent("alias", aliased));
-        assert_eq!(table.find("alias"), Some(0));
-        assert_eq!(table.symbol_at(0), aliased);
-        let smaller = table.clone_table();
-        table.clear();
-        assert_eq!(smaller.lookup("alias"), Some(aliased));
-        for (i, (&name, &symbol)) in names.iter().zip(&original).enumerate() {
-            assert_eq!(cloned.find(name), Some(i));
-            assert_eq!(cloned.symbol_at(i), symbol);
-            assert!(smaller.find(name).is_none());
-        }
     }
 }

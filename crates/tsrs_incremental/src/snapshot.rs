@@ -23,6 +23,9 @@ pub struct FileInfo {
     pub signature: String,
     pub affects_global_scope: bool,
     pub implied_node_format: ResolutionMode,
+    // tsrs-only: whether this version of the file declares an interface. Recorded under canonical diagnostics
+    // (build info `tsrsInterfaceFiles`); `None` when unknown.
+    pub declares_interface: Option<bool>,
 }
 
 impl FileInfo {
@@ -457,7 +460,8 @@ pub struct Snapshot {
 
     // Additional fields that are not serialized but needed to track state
 
-    // Program order, also recoverable from build info's fileNames/fileInfos, for history-dependent diagnostics.
+    // Reconstructed from build-info fileNames when loading incremental state. tsrs also uses the program order for
+    // history-dependent diagnostics.
     pub file_order: Vec<Path>,
     // true if build info emit is pending
     pub build_info_emit_pending: Cell<bool>,

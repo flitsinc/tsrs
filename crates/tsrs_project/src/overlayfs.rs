@@ -500,7 +500,7 @@ impl FS for OverlayFS {
         directory || !file && self.host.fs().directory_exists(directory_name)
     }
 
-    // overlayfs.go:306
+    // overlayfs.go:308
     fn get_accessible_entries(&self, directory_name: &str) -> Entries {
         let (file, directory, overlays) = {
             let st = self.mu.read().unwrap();
@@ -515,32 +515,30 @@ impl FS for OverlayFS {
             return Entries::default();
         }
         let host_entries = self.host.fs().get_accessible_entries(directory_name);
-        let mut entries = Entries {
-            files: host_entries.files.clone(),
-            directories: host_entries.directories.clone(),
-            symlinks: host_entries.symlinks,
+        let Some(directory) = directory.filter(|directory| !directory.is_empty()) else {
+            return host_entries;
         };
+        // Go clones the host's slices and symlink set here; `host_entries` is already this call's own copy.
+        let mut entries = host_entries;
         let use_case_sensitive_file_names = self.use_case_sensitive_file_names();
         let equal_name = |left: &str, right: &str| {
             tspath::get_canonical_file_name(left, use_case_sensitive_file_names)
                 == tspath::get_canonical_file_name(right, use_case_sensitive_file_names)
         };
-        if let Some(directory) = directory {
-            #[expect(
-                clippy::iter_over_hash_type,
-                reason = "Go ranges the overlay directory map too, so overlay-only children are appended in map order there as well"
-            )]
-            for (child_path, child_name) in &directory {
-                entries.files.retain(|name| !equal_name(name, child_name));
-                entries.directories.retain(|name| !equal_name(name, child_name));
-                if let Some(symlinks) = &mut entries.symlinks {
-                    symlinks.retain(|name| !equal_name(name, child_name));
-                }
-                if overlays.contains_key(child_path) {
-                    entries.files.push(child_name.clone());
-                } else {
-                    entries.directories.push(child_name.clone());
-                }
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "Go ranges the overlay directory map too, so overlay-only children are appended in map order there as well"
+        )]
+        for (child_path, child_name) in &directory {
+            entries.files.retain(|name| !equal_name(name, child_name));
+            entries.directories.retain(|name| !equal_name(name, child_name));
+            if let Some(symlinks) = &mut entries.symlinks {
+                symlinks.retain(|name| !equal_name(name, child_name));
+            }
+            if overlays.contains_key(child_path) {
+                entries.files.push(child_name.clone());
+            } else {
+                entries.directories.push(child_name.clone());
             }
         }
         entries
@@ -628,6 +626,7 @@ struct FileEvents {
     watch_changed: bool,
     changes: Vec<FileChange>,
     saved: bool,
+    save_observed: bool,
     created: bool,
     deleted: bool,
     watch_observed: bool,
@@ -653,8 +652,8 @@ impl OverlayFS {
                 order.push(uri.clone());
                 file_event_map.entry(uri.clone()).or_default()
             };
+            events.watch_observed = events.watch_observed || change.kind.is_watch_kind();
 
-            events.watch_observed |= change.kind.is_watch_kind();
             if !result.includes_watch_change_outside_node_modules
                 && change.kind.is_watch_kind()
                 && !uri.0.contains("/node_modules/")
@@ -693,6 +692,7 @@ impl OverlayFS {
                 }
                 FileChangeKind::Save => {
                     events.saved = true;
+                    events.save_observed = true;
                 }
                 FileChangeKind::WatchCreate => {
                     if events.deleted {
@@ -727,6 +727,13 @@ impl OverlayFS {
             let events = &file_event_map[uri];
             let path = uri.path(self.host.fs().use_case_sensitive_file_names());
             let mut o = new_overlays.get(&path).cloned();
+
+            if events.save_observed
+                || events.watch_changed
+                || ((o.is_some() || events.open_change.is_some()) && events.watch_observed)
+            {
+                result.disk_changed.add(uri.clone());
+            }
 
             if let Some(open_change) = &events.open_change {
                 assert!(
@@ -826,7 +833,7 @@ impl OverlayFS {
             }
 
             if let Some(existing) = &o
-                && (events.watch_observed || events.saved)
+                && (events.watch_observed || events.save_observed)
             {
                 let (matches_disk_text, _) = existing.compute_matches_disk_text(self.host.fs());
                 if matches_disk_text != existing.matches_disk_text() {
