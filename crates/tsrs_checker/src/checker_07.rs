@@ -2050,7 +2050,18 @@ impl Checker {
         message: &'static Message,
         args: &[&dyn Display],
     ) -> P<Diagnostic> {
-        self.add_diagnostic(new_diagnostic_for_node(location, Some(message), args))
+        if self.serialization_level >= MAX_SERIALIZATION_LEVEL
+            || self.shared_results == crate::sharedresults::SharedResultsMode::On
+        {
+            return self.add_diagnostic(new_diagnostic_for_node(location, Some(message), args));
+        }
+        assert!(
+            message.category() != diagnostics::Category::Message,
+            "Cannot report a Message-category diagnostic as an error."
+        );
+        self.diagnostic_adds = self.diagnostic_adds.wrapping_add(1);
+        let (file, loc) = diagnostic_location_for_node(location);
+        self.diagnostics.add_new(file, loc, message, args)
     }
 
     // checker.go:14241
