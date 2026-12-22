@@ -249,8 +249,8 @@ fn inline_ids_reach_their_own_stable_cells() {
     assert!(store.try_get((1 << 24) + 64).is_none()); // same block as (1 << 24) + 5, another group
 }
 
-// The block index grows by a quarter, once per new top block: values written before every growth must still be
-// found after it, through the new index.
+// The block index gets a page per 1,024 blocks, and its list of pages grows with each new top page: values written
+// before every growth must still be found after it.
 #[test]
 fn inline_index_growth_keeps_every_value() {
     let mut store: InlineIdStore<Cell<u32>> = InlineIdStore::default();

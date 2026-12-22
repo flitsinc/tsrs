@@ -37,8 +37,8 @@ stays below 2^31, so no reserved id can fall outside the dense range. The `try_g
 reserved id past the dense range are gone: `decode_id` cannot produce one.
 
 Go keeps its limit because its reserved counters are 64-bit and never stop in a long-running process, so a dense
-index sized by the highest id would grow without bound. Here the 2^31 assert bounds the ids first. A store's index
-grows to the highest id its checker has seen (by a quarter at a time for `IdLinkStore` and `InlineIdStore`):
+index sized by the highest id would grow without bound. Here the 2^31 assert bounds the ids first. Index entries for
+every id up to a given one take:
 
 | store | index cost | at the old limit (16.7M) | at the top of the range (2^31) |
 | --- | --- | ---: | ---: |
