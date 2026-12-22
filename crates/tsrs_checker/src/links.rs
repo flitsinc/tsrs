@@ -270,9 +270,9 @@ impl SymbolReferenceLinkStore {
 ///
 /// Like Go, the id is looked up by indexing, not hashing: a group of `ID_GROUP` consecutive ids holds 2 bytes
 /// per id (the slot's offset from the group's first slot, 0 = no links), found through an `IdIndex` by group
-/// number. The groups and the values live in the arena (the values in fixed-size chunks, in first-access order). Stable
-/// addresses: chunks are never reallocated, freed or recycled, so a `P<V>` stays valid for the store's
-/// lifetime (`value_symbol_links` callers keep links across other accesses).
+/// number. The groups and the values live in the arena (the values in fixed-size chunks, in first-access
+/// order). Stable addresses: chunks are never reallocated, freed or recycled, so a `P<V>` stays valid for the
+/// store's lifetime (`value_symbol_links` callers keep links across other accesses).
 ///
 /// Node and symbol ids come from process-wide counters in per-thread blocks of 1,024, so with several
 /// checkers one checker's links are dense in its own blocks and spread thinly over the other checkers' (every
@@ -440,7 +440,8 @@ impl<V: Default + LinkCopy + 'static> IdLinkStore<V> {
 
 const INDEX_PAGE_SHIFT: u32 = 10;
 const INDEX_PAGE: usize = 1 << INDEX_PAGE_SHIFT;
-/// The entries `IdIndex` keeps in `low`: those of the first 2^24 symbol ids or 2^27 node ids, at most 512 KiB.
+/// The entries `IdIndex` keeps in `low`: those of the first 2^24 ids of an `IdLinkStore` (128 ids an entry) or 2^27 of
+/// a store with blocks of 1,024. They are at most 512 KiB.
 const LOW_ENTRIES: usize = 1 << 17;
 
 /// The first level of the stores keyed by id: the arena table of each group (or block) of ids, by its number.

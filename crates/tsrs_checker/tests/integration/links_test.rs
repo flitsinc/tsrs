@@ -289,7 +289,7 @@ fn an_index_costs_the_ids_it_uses_not_the_ids_below_them() {
         assert_eq!(arena.try_get(id).map(|v| (*v).get()), Some(id));
         assert_eq!(inline.try_get(id).map(Cell::get), Some(id));
     }
-    for id in [6, top / 2, top - 1] {
+    for id in [6, 1 << 20, top / 2, top - 1] {
         assert!(arena.try_get(id).is_none(), "id {id}");
     }
     assert!(inline.try_get(top / 2).is_none());
