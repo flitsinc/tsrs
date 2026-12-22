@@ -89,8 +89,10 @@ ran out (poisoned memory is never reused), and the tsctests pass lists match the
   edit and 5M per full build on vscode. Memory does not follow them: a checker's id-keyed link stores allocate index
   entries only for the pages of the id space it touches (links.rs `IdIndex`; the flat index before it grew the heap
   about 180 KB per edit).
-  Ids are 32-bit (`assign_symbol_id` panics past `u32::MAX`), so a session that lasts long enough (about 5,900 edits
-  or 850 full builds at these rates) panics. Fixing it means recycling or widening the ids; not done.
+  An id is 31 bits: the top bit of the stored word tags the reserved ids, so the ordinary and the reserved counter
+  each end at 2^31 (`assign_symbol_id` and `next_block_id` panic there). A session that takes every symbol id from one
+  of them panics after about 2,900 edits or 430 full builds at these rates. Fixing it means recycling or widening the
+  ids; not done.
 - **package.json cache entries** (resolver.rs `get_package_json_info`): `enter_table_owner` puts them in the thread
   arena unless the cache's registered region is current, about 0.7 MB per full build.
 
