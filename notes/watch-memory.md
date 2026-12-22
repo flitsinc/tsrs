@@ -86,9 +86,9 @@ ran out (poisoned memory is never reused), and the tsctests pass lists match the
 ## What still grows
 
 - **The id space.** Node and symbol ids come from process-wide counters that only grow: about 730k symbol ids per
-  edit and 5M per full build on vscode. Memory does not follow them: a checker's id-keyed link stores allocate index
-  entries only for the pages of the id space it touches (links.rs `IdIndex`; the flat index before it grew the heap
-  about 180 KB per edit).
+  edit and 5M per full build on vscode. Memory does not follow them: past its first 2^17 entries (at most 512 KiB), the
+  index of a checker's id-keyed link store has entries only for the pages of the id space the checker touches (links.rs
+  `IdIndex`; a flat index grows the heap about 180 KB per edit).
   An id is 31 bits: the top bit of the stored word tags the reserved ids, so the ordinary and the reserved counter
   each end at 2^31 (`assign_symbol_id` and `next_block_id` panic there). A session that takes every symbol id from one
   of them panics after about 2,900 edits or 430 full builds at these rates. Fixing it means recycling or widening the
