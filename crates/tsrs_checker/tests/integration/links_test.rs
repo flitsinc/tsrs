@@ -249,15 +249,18 @@ fn inline_ids_reach_their_own_stable_cells() {
     assert!(store.try_get((1 << 24) + 64).is_none()); // same block as (1 << 24) + 5, another group
 }
 
-// The block index gets a page per 1,024 blocks, and its list of pages grows with each new top page: values written
-// before every growth must still be found after it.
+// The block index grows with each new top block, in its flat part and then, from block 2^17 on, by pages: values
+// written before every growth must still be found after it.
 #[test]
 fn inline_index_growth_keeps_every_value() {
     let mut store: InlineIdStore<Cell<u32>> = InlineIdStore::default();
-    for b in 0..3000u32 {
+    let blocks = (0..3000u32).chain((1 << 17) - 1500..(1 << 17) + 1500);
+    for b in blocks.clone() {
         store.get(b * 1024 + b % 1024).set(b + 1);
     }
-    for b in 0..3000u32 {
+    assert_eq!(store.blocks.low.len(), 1 << 17);
+    assert_eq!(store.blocks.pages.iter().flatten().count(), 2);
+    for b in blocks {
         assert_eq!(
             store.try_get(b * 1024 + b % 1024).map(std::cell::Cell::get),
             Some(b + 1),
@@ -290,8 +293,8 @@ fn an_index_costs_the_ids_it_uses_not_the_ids_below_them() {
         assert!(arena.try_get(id).is_none(), "id {id}");
     }
     assert!(inline.try_get(top / 2).is_none());
-    assert_eq!(arena.index.pages.iter().flatten().count(), 2);
-    assert_eq!(inline.blocks.pages.iter().flatten().count(), 2);
+    assert_eq!((arena.index.low.len(), arena.index.pages.iter().flatten().count()), (1, 1));
+    assert_eq!((inline.blocks.low.len(), inline.blocks.pages.iter().flatten().count()), (1, 1));
 }
 
 // Reference kinds live in the slot: meanings must accumulate per symbol through the table's growth, and a symbol

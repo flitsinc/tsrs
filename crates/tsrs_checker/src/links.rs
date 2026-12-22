@@ -440,6 +440,8 @@ impl<V: Default + LinkCopy + 'static> IdLinkStore<V> {
 
 const INDEX_PAGE_SHIFT: u32 = 10;
 const INDEX_PAGE: usize = 1 << INDEX_PAGE_SHIFT;
+/// The entries `IdIndex` keeps in `low`: those of the first 2^24 symbol ids or 2^27 node ids, at most 512 KiB.
+const LOW_ENTRIES: usize = 1 << 17;
 
 /// The first level of the stores keyed by id: the arena table of each group (or block) of ids, by its number.
 ///
@@ -447,7 +449,13 @@ const INDEX_PAGE: usize = 1 << INDEX_PAGE_SHIFT;
 /// every id handed out before it. The entries sit in arena pages allocated on the first write to one of their ids: a
 /// checker pays for the ids it uses, and for the ones below them only a 4-byte entry per page (64 KiB for 2^31 symbol
 /// ids, where a flat table takes 64 MiB in every checker).
+///
+/// The first `LOW_ENTRIES` entries sit in a flat vector instead. It saves the load of the page in every lookup of a
+/// process that has handed out few ids, as every command-line run on `bench/projects.json` has
+/// (notes/perf-dense-link-id-cap.md).
 pub struct IdIndex<T: 'static> {
+    pub low: Vec<Option<P<T>>>,
+    /// By page number from id 0: the pages of the entries in `low` stay `None`.
     pub pages: Vec<Option<P<IndexPage<T>>>>,
 }
 
@@ -455,25 +463,35 @@ type IndexPage<T> = [Cell<Option<P<T>>>; INDEX_PAGE];
 
 impl<T: 'static> Default for IdIndex<T> {
     fn default() -> Self {
-        IdIndex { pages: Vec::new() }
+        IdIndex { low: Vec::new(), pages: Vec::new() }
     }
 }
 
 impl<T: 'static> IdIndex<T> {
     #[inline]
     pub fn get(&self, at: u32) -> Option<P<T>> {
+        if let Some(&entry) = self.low.get(at as usize) {
+            return entry;
+        }
         let page = (*self.pages.get((at >> INDEX_PAGE_SHIFT) as usize)?)?;
         page.get()[at as usize & (INDEX_PAGE - 1)].get()
     }
 
     fn get_or_insert_with(&mut self, at: u32, table: impl FnOnce() -> P<T>) -> P<T> {
-        let page = (at >> INDEX_PAGE_SHIFT) as usize;
+        let at = at as usize;
+        if at < LOW_ENTRIES {
+            if at >= self.low.len() {
+                self.low.resize(at + 1, None);
+            }
+            return *self.low[at].get_or_insert_with(table);
+        }
+        let page = at >> INDEX_PAGE_SHIFT;
         if page >= self.pages.len() {
             self.pages.resize(page + 1, None);
         }
         let page = *self.pages[page]
             .get_or_insert_with(|| P::new([const { Cell::new(None) }; INDEX_PAGE]));
-        let entry = &page.get()[at as usize & (INDEX_PAGE - 1)];
+        let entry = &page.get()[at & (INDEX_PAGE - 1)];
         entry.get().unwrap_or_else(|| {
             let table = table();
             entry.set(Some(table));
