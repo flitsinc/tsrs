@@ -48,10 +48,12 @@ grows to the highest id its checker has seen (by a quarter at a time for `IdLink
 
 (Twice that without compressed pointers.) That is 1/32 byte per symbol id and 3/256 byte per node id per checker,
 next to a symbol or node of tens of bytes, and the hash entries it replaces were 16 bytes plus control bytes per
-linked id, with a doubling rehash. The cost a cap would still bound is a long-running process (the language server,
-the test runner) whose counters keep growing across programs: a new checker's index spans every id handed out
-before it. Reaching 64 MiB per checker takes 2^31 symbol ids, the point at which the process already stops on the
-assert, so no cap is kept.
+linked id, with a doubling rehash.
+
+In a long-running process (the language server, the test runner) the counters keep growing across programs, and a flat
+index would span every id handed out before its checker. So the index entries sit in pages of 1,024, allocated on the
+first write to one of their ids (`IdIndex`): the sizes above are then bounds for a checker that touches the whole
+range, and a checker that starts near the top pays 4 KiB per page it uses plus 4 bytes per page below it.
 
 `tsrs_core::PagedLinkStore` keeps its own `MAX_PAGE_COUNT` limit and hash fallback. It is generic over arbitrary
 `u64` keys (not reserved ids offset to zero, which are what make a bound possible), its index entries are 16-byte

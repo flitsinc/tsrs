@@ -182,8 +182,8 @@ fn narrow_groups_turn_dense_without_losing_slots() {
     for &id in &ids {
         store.get(id).set(u64::from(id) + 1);
     }
-    assert!(store.index[0].unwrap().dense.get().is_some());
-    assert!(store.index[1].unwrap().dense.get().is_none());
+    assert!(store.index.get(0).unwrap().dense.get().is_some());
+    assert!(store.index.get(1).unwrap().dense.get().is_none());
     for &id in &ids {
         assert_eq!(store.try_get(id).map(|v| (*v).get()), Some(u64::from(id) + 1), "id {id}");
     }
@@ -271,6 +271,29 @@ fn inline_index_growth_keeps_every_value() {
     }
 }
 
+// Ids come from process-wide counters, so a checker created late in a language server's life sees only ids near the top
+// of the range (and the low ones of old files). Its index must cost the ids it uses, not every id handed out before it.
+#[test]
+fn an_index_costs_the_ids_it_uses_not_the_ids_below_them() {
+    let top = ast::BLOCK_ID_TAG - 1;
+    let mut arena: IdLinkStore<Cell<u32>> = IdLinkStore::default();
+    let mut inline: InlineIdStore<Cell<u32>> = InlineIdStore::default();
+    for id in [5, top - 40_000, top] {
+        arena.get(id).set(id);
+        inline.get(id).set(id);
+    }
+    for id in [5, top - 40_000, top] {
+        assert_eq!(arena.try_get(id).map(|v| (*v).get()), Some(id));
+        assert_eq!(inline.try_get(id).map(Cell::get), Some(id));
+    }
+    for id in [6, top / 2, top - 1] {
+        assert!(arena.try_get(id).is_none(), "id {id}");
+    }
+    assert!(inline.try_get(top / 2).is_none());
+    assert_eq!(arena.index.pages.iter().flatten().count(), 2);
+    assert_eq!(inline.blocks.pages.iter().flatten().count(), 2);
+}
+
 // Reference kinds live in the slot: meanings must accumulate per symbol through the table's growth, and a symbol
 // never referenced must read as `None` without getting a record.
 #[test]
@@ -353,7 +376,7 @@ fn ids_past_the_old_cap_stay_dense() {
         assert_eq!(symbols.try_get_if_id_assigned(symbol), Some(link));
         assert_eq!(symbols.block_store.try_get(key), Some(link));
         assert!(
-            symbols.block_store.index.len() as u32 > key >> 7,
+            symbols.block_store.index.get(key >> 7).is_some(),
             "symbol key {key} was not indexed"
         );
         let cell = nodes.get(node);
