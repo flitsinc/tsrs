@@ -269,11 +269,10 @@ impl SymbolReferenceLinkStore {
 /// Links keyed by a node/symbol id (Go `PagedLinkStore`-backed stores).
 ///
 /// Like Go, the id is looked up by indexing, not hashing: a group of `ID_GROUP` consecutive ids holds 2 bytes
-/// per id (the slot's offset from the group's first slot, 0 = no links), found through a vector indexed by
-/// group number (one `Option<P<IdGroup>>` per group of the id space below the highest id seen). The groups
-/// and the values live in the arena (the values in fixed-size chunks, in first-access order). Stable
-/// addresses: chunks are never reallocated, freed or recycled, so a `P<V>` stays valid for the store's
-/// lifetime (`value_symbol_links` callers keep links across other accesses).
+/// per id (the slot's offset from the group's first slot, 0 = no links), found through an `IdIndex` by group
+/// number. The groups and the values live in the arena (the values in fixed-size chunks, in first-access
+/// order). Stable addresses: chunks are never reallocated, freed or recycled, so a `P<V>` stays valid for the
+/// store's lifetime (`value_symbol_links` callers keep links across other accesses).
 ///
 /// Node and symbol ids come from process-wide counters in per-thread blocks of 1,024, so with several
 /// checkers one checker's links are dense in its own blocks and spread thinly over the other checkers' (every
@@ -285,10 +284,9 @@ impl SymbolReferenceLinkStore {
 ///
 /// An id is the 31 bits `split_raw_id` leaves of a stored id word, so every id takes the indexed path. (Go
 /// stops at 16M ids and hashes the ones above; a program past 16M paid for that hash on every lookup,
-/// notes/perf-dense-link-id-cap.md.) The index grows to the highest id its checker has seen: 4 bytes per 128
-/// ids, 64 MiB at the top of the range, which only 2^31 symbols reach.
+/// notes/perf-dense-link-id-cap.md.)
 pub struct IdLinkStore<V: 'static> {
-    pub index: Vec<Option<P<IdGroup>>>,
+    pub index: IdIndex<IdGroup>,
     chunks: Vec<P<PSlot<V>>>, // first slot of each chunk
     len: u32,
     /// Shared graph: as `LinkStore::parent`.
@@ -331,7 +329,7 @@ const ID_GROUP: usize = 1 << ID_GROUP_SHIFT;
 
 impl<V: 'static> Default for IdLinkStore<V> {
     fn default() -> Self {
-        IdLinkStore { index: Vec::new(), chunks: Vec::new(), len: 0, parent: None }
+        IdLinkStore { index: IdIndex::default(), chunks: Vec::new(), len: 0, parent: None }
     }
 }
 
@@ -354,7 +352,7 @@ impl<V: 'static> IdLinkStore<V> {
 
     #[inline]
     fn slot(&self, id: u32) -> Option<u32> {
-        let group = (*self.index.get((id >> ID_GROUP_SHIFT) as usize)?)?;
+        let group = self.index.get(id >> ID_GROUP_SHIFT)?;
         let i = id as usize & (ID_GROUP - 1);
         // A nonzero offset stays right after the group turns dense (`IdGroup`), so only a zero needs the dense form.
         match group.slots[i].get() {
@@ -406,10 +404,8 @@ impl<V: Default + LinkCopy + 'static> IdLinkStore<V> {
             )));
         }
         self.len += 1;
-        let group_index = (id >> ID_GROUP_SHIFT) as usize;
-        grow_index(&mut self.index, group_index);
         let i = id as usize & (ID_GROUP - 1);
-        let group = *self.index[group_index].get_or_insert_with(|| {
+        let group = self.index.get_or_insert_with(id >> ID_GROUP_SHIFT, || {
             P::new(IdGroup {
                 before: slot.wrapping_sub(1),
                 dense: Cell::new(None),
@@ -442,15 +438,66 @@ impl<V: Default + LinkCopy + 'static> IdLinkStore<V> {
     }
 }
 
-/// Makes `index[at]` exist. Grows by a quarter, not double: ids keep arriving in every checker's blocks for the
-/// whole run, so an id store's index ends near the top of the id space in every checker.
-fn grow_index<T>(index: &mut Vec<Option<T>>, at: usize) {
-    if at >= index.len() {
-        let need = at + 1;
-        if need > index.capacity() {
-            index.reserve_exact((need - index.len()).max(index.len() / 4));
+const INDEX_PAGE_SHIFT: u32 = 10;
+const INDEX_PAGE: usize = 1 << INDEX_PAGE_SHIFT;
+/// The entries `IdIndex` keeps in `low`: those of the first 2^24 ids of an `IdLinkStore` (128 ids an entry) or 2^27 of
+/// a store with blocks of 1,024. They are at most 512 KiB.
+const LOW_ENTRIES: usize = 1 << 17;
+
+/// The first level of the stores keyed by id: the arena table of each group (or block) of ids, by its number.
+///
+/// Ids come from process-wide counters that never go back, so in a language server a new checker's ids start above
+/// every id handed out before it. The entries sit in arena pages allocated on the first write to one of their ids: a
+/// checker pays for the ids it uses, and for the ones below them only a 4-byte entry per page (64 KiB for 2^31 symbol
+/// ids, where a flat table takes 64 MiB in every checker).
+///
+/// The first `LOW_ENTRIES` entries sit in a flat vector instead. It saves the load of the page in every lookup of a
+/// process that has handed out few ids, as every command-line run on `bench/projects.json` has
+/// (notes/perf-dense-link-id-cap.md).
+pub struct IdIndex<T: 'static> {
+    pub low: Vec<Option<P<T>>>,
+    /// By page number from id 0: the pages of the entries in `low` stay `None`.
+    pub pages: Vec<Option<P<IndexPage<T>>>>,
+}
+
+type IndexPage<T> = [Cell<Option<P<T>>>; INDEX_PAGE];
+
+impl<T: 'static> Default for IdIndex<T> {
+    fn default() -> Self {
+        IdIndex { low: Vec::new(), pages: Vec::new() }
+    }
+}
+
+impl<T: 'static> IdIndex<T> {
+    #[inline]
+    pub fn get(&self, at: u32) -> Option<P<T>> {
+        if let Some(&entry) = self.low.get(at as usize) {
+            return entry;
         }
-        index.resize_with(need, || None);
+        let page = (*self.pages.get((at >> INDEX_PAGE_SHIFT) as usize)?)?;
+        page.get()[at as usize & (INDEX_PAGE - 1)].get()
+    }
+
+    fn get_or_insert_with(&mut self, at: u32, table: impl FnOnce() -> P<T>) -> P<T> {
+        let at = at as usize;
+        if at < LOW_ENTRIES {
+            if at >= self.low.len() {
+                self.low.resize(at + 1, None);
+            }
+            return *self.low[at].get_or_insert_with(table);
+        }
+        let page = at >> INDEX_PAGE_SHIFT;
+        if page >= self.pages.len() {
+            self.pages.resize(page + 1, None);
+        }
+        let page = *self.pages[page]
+            .get_or_insert_with(|| P::new([const { Cell::new(None) }; INDEX_PAGE]));
+        let entry = &page.get()[at & (INDEX_PAGE - 1)];
+        entry.get().unwrap_or_else(|| {
+            let table = table();
+            entry.set(Some(table));
+            table
+        })
     }
 }
 
@@ -474,9 +521,9 @@ fn grow_index<T>(index: &mut Vec<Option<T>>, at: usize) {
 /// unset: both read as `V::default()`. That is the same answer for every reader of a value whose fields are
 /// all unset by default (`SymbolNodeLinks`).
 ///
-/// Ids are 31 bits, as `IdLinkStore`'s; the block index takes 4 bytes per 1,024 ids, 8 MiB at the top of the range.
+/// Ids are 31 bits, as `IdLinkStore`'s.
 pub struct InlineIdStore<V: 'static> {
-    blocks: Vec<Option<P<InlineBlock<V>>>>,
+    pub blocks: IdIndex<InlineBlock<V>>,
     /// Shared graph: the frozen seed's store; a new group starts as a copy of the parent's group.
     parent: Option<&'static InlineIdStore<V>>,
 }
@@ -492,7 +539,7 @@ type InlineBlock<V> = [Cell<Option<P<InlineGroup<V>>>>; INLINE_BLOCK_GROUPS];
 
 impl<V: 'static> Default for InlineIdStore<V> {
     fn default() -> Self {
-        InlineIdStore { blocks: Vec::new(), parent: None }
+        InlineIdStore { blocks: IdIndex::default(), parent: None }
     }
 }
 
@@ -500,7 +547,7 @@ impl<V: 'static> InlineIdStore<V> {
     /// The id's value in this store's own groups, without the parent's.
     #[inline]
     fn own(&self, id: u32) -> Option<&'static V> {
-        let block = (*self.blocks.get((id >> INLINE_BLOCK_SHIFT) as usize)?)?;
+        let block = self.blocks.get(id >> INLINE_BLOCK_SHIFT)?;
         let group =
             block.get()[(id >> INLINE_GROUP_SHIFT) as usize & (INLINE_BLOCK_GROUPS - 1)].get()?;
         Some(&group.get()[id as usize & (INLINE_GROUP - 1)])
@@ -517,7 +564,7 @@ impl<V: 'static> InlineIdStore<V> {
     /// Shared graph: an empty store that reads through to `self` (frozen).
     #[must_use]
     fn fork(&'static self) -> Self {
-        InlineIdStore { blocks: Vec::new(), parent: Some(self) }
+        InlineIdStore { parent: Some(self), ..Self::default() }
     }
 }
 
@@ -536,10 +583,9 @@ impl<V: Default + LinkCopy + 'static> InlineIdStore<V> {
     #[cfg_attr(feature = "site-counts", track_caller)]
     fn create(&mut self, id: u32) -> &'static V {
         crate::sitecount::hit("links", std::any::type_name::<V>());
-        let b = (id >> INLINE_BLOCK_SHIFT) as usize;
-        grow_index(&mut self.blocks, b);
-        let block =
-            *self.blocks[b].get_or_insert_with(|| P::new(std::array::from_fn(|_| Cell::new(None))));
+        let block = self.blocks.get_or_insert_with(id >> INLINE_BLOCK_SHIFT, || {
+            P::new(std::array::from_fn(|_| Cell::new(None)))
+        });
         let cell = &block.get()[(id >> INLINE_GROUP_SHIFT) as usize & (INLINE_BLOCK_GROUPS - 1)];
         let group: P<InlineGroup<V>> = P::new(std::array::from_fn(|_| V::default()));
         if let Some(p) = self.parent.filter(|_| tsrs_core::sharedgraph::COMPILED_IN) {
@@ -745,7 +791,7 @@ impl<K: IdKey, V: Default + LinkCopy + 'static> SplitIdStore<K, IdLinkStore<V>> 
 /// VS Code case because each checker sparsely touches blocks assigned by other checkers.
 pub struct NodeValueLinkStore<V: 'static> {
     generator: ast::NodeIdGenerator,
-    blocks: Vec<Option<P<NodeValueBlock<V>>>>,
+    blocks: IdIndex<NodeValueBlock<V>>,
     ordinary: FxHashMap<u64, P<V>>,
     parent: Option<&'static NodeValueLinkStore<V>>,
 }
@@ -757,7 +803,7 @@ impl<V: 'static> Default for NodeValueLinkStore<V> {
     fn default() -> Self {
         Self {
             generator: ast::NodeIdGenerator::default(),
-            blocks: Vec::new(),
+            blocks: IdIndex::default(),
             ordinary: FxHashMap::default(),
             parent: None,
         }
@@ -768,7 +814,7 @@ impl<V: 'static> NodeValueLinkStore<V> {
     #[inline]
     fn local(&self, raw: u32) -> Option<P<V>> {
         if let (true, key) = split_raw_id(raw) {
-            let block = (*self.blocks.get((key >> INLINE_BLOCK_SHIFT) as usize)?)?;
+            let block = self.blocks.get(key >> INLINE_BLOCK_SHIFT)?;
             let group =
                 block[(key >> INLINE_GROUP_SHIFT) as usize & (INLINE_BLOCK_GROUPS - 1)].get()?;
             group[(key as usize) & (INLINE_GROUP - 1)].get()
@@ -822,12 +868,9 @@ impl<V: Default + LinkCopy + 'static> NodeValueLinkStore<V> {
             value.copy_link_from(&frozen);
         }
         if let (true, key) = split_raw_id(raw) {
-            let block_index = (key >> INLINE_BLOCK_SHIFT) as usize;
-            if block_index >= self.blocks.len() {
-                self.blocks.resize(block_index + 1, None);
-            }
-            let block = *self.blocks[block_index]
-                .get_or_insert_with(|| P::new(std::array::from_fn(|_| Cell::new(None))));
+            let block = self.blocks.get_or_insert_with(key >> INLINE_BLOCK_SHIFT, || {
+                P::new(std::array::from_fn(|_| Cell::new(None)))
+            });
             let cell = &block[(key >> INLINE_GROUP_SHIFT) as usize & (INLINE_BLOCK_GROUPS - 1)];
             let group = if let Some(group) = cell.get() {
                 group

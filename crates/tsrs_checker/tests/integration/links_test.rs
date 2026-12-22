@@ -182,8 +182,8 @@ fn narrow_groups_turn_dense_without_losing_slots() {
     for &id in &ids {
         store.get(id).set(u64::from(id) + 1);
     }
-    assert!(store.index[0].unwrap().dense.get().is_some());
-    assert!(store.index[1].unwrap().dense.get().is_none());
+    assert!(store.index.get(0).unwrap().dense.get().is_some());
+    assert!(store.index.get(1).unwrap().dense.get().is_none());
     for &id in &ids {
         assert_eq!(store.try_get(id).map(|v| (*v).get()), Some(u64::from(id) + 1), "id {id}");
     }
@@ -249,15 +249,18 @@ fn inline_ids_reach_their_own_stable_cells() {
     assert!(store.try_get((1 << 24) + 64).is_none()); // same block as (1 << 24) + 5, another group
 }
 
-// The block index grows by a quarter, once per new top block: values written before every growth must still be
-// found after it, through the new index.
+// The block index grows with each new top block, in its flat part and then, from block 2^17 on, by pages: values
+// written before every growth must still be found after it.
 #[test]
 fn inline_index_growth_keeps_every_value() {
     let mut store: InlineIdStore<Cell<u32>> = InlineIdStore::default();
-    for b in 0..3000u32 {
+    let blocks = (0..3000u32).chain((1 << 17) - 1500..(1 << 17) + 1500);
+    for b in blocks.clone() {
         store.get(b * 1024 + b % 1024).set(b + 1);
     }
-    for b in 0..3000u32 {
+    assert_eq!(store.blocks.low.len(), 1 << 17);
+    assert_eq!(store.blocks.pages.iter().flatten().count(), 2);
+    for b in blocks {
         assert_eq!(
             store.try_get(b * 1024 + b % 1024).map(std::cell::Cell::get),
             Some(b + 1),
@@ -269,6 +272,29 @@ fn inline_index_growth_keeps_every_value() {
             "block {b}"
         );
     }
+}
+
+// Ids come from process-wide counters, so a checker created late in a language server's life sees only ids near the top
+// of the range (and the low ones of old files). Its index must cost the ids it uses, not every id handed out before it.
+#[test]
+fn an_index_costs_the_ids_it_uses_not_the_ids_below_them() {
+    let top = ast::BLOCK_ID_TAG - 1;
+    let mut arena: IdLinkStore<Cell<u32>> = IdLinkStore::default();
+    let mut inline: InlineIdStore<Cell<u32>> = InlineIdStore::default();
+    for id in [5, top - 40_000, top] {
+        arena.get(id).set(id);
+        inline.get(id).set(id);
+    }
+    for id in [5, top - 40_000, top] {
+        assert_eq!(arena.try_get(id).map(|v| (*v).get()), Some(id));
+        assert_eq!(inline.try_get(id).map(Cell::get), Some(id));
+    }
+    for id in [6, 1 << 20, top / 2, top - 1] {
+        assert!(arena.try_get(id).is_none(), "id {id}");
+    }
+    assert!(inline.try_get(top / 2).is_none());
+    assert_eq!((arena.index.low.len(), arena.index.pages.iter().flatten().count()), (1, 1));
+    assert_eq!((inline.blocks.low.len(), inline.blocks.pages.iter().flatten().count()), (1, 1));
 }
 
 // Reference kinds live in the slot: meanings must accumulate per symbol through the table's growth, and a symbol
@@ -353,7 +379,7 @@ fn ids_past_the_old_cap_stay_dense() {
         assert_eq!(symbols.try_get_if_id_assigned(symbol), Some(link));
         assert_eq!(symbols.block_store.try_get(key), Some(link));
         assert!(
-            symbols.block_store.index.len() as u32 > key >> 7,
+            symbols.block_store.index.get(key >> 7).is_some(),
             "symbol key {key} was not indexed"
         );
         let cell = nodes.get(node);

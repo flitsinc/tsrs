@@ -37,8 +37,8 @@ stays below 2^31, so no reserved id can fall outside the dense range. The `try_g
 reserved id past the dense range are gone: `decode_id` cannot produce one.
 
 Go keeps its limit because its reserved counters are 64-bit and never stop in a long-running process, so a dense
-index sized by the highest id would grow without bound. Here the 2^31 assert bounds the ids first. A store's index
-grows to the highest id its checker has seen (by a quarter at a time for `IdLinkStore` and `InlineIdStore`):
+index sized by the highest id would grow without bound. Here the 2^31 assert bounds the ids first. Index entries for
+every id up to a given one take:
 
 | store | index cost | at the old limit (16.7M) | at the top of the range (2^31) |
 | --- | --- | ---: | ---: |
@@ -48,10 +48,34 @@ grows to the highest id its checker has seen (by a quarter at a time for `IdLink
 
 (Twice that without compressed pointers.) That is 1/32 byte per symbol id and 3/256 byte per node id per checker,
 next to a symbol or node of tens of bytes, and the hash entries it replaces were 16 bytes plus control bytes per
-linked id, with a doubling rehash. The cost a cap would still bound is a long-running process (the language server,
-the test runner) whose counters keep growing across programs: a new checker's index spans every id handed out
-before it. Reaching 64 MiB per checker takes 2^31 symbol ids, the point at which the process already stops on the
-assert, so no cap is kept.
+linked id, with a doubling rehash.
+
+In a long-running process (the language server, the test runner) the counters keep growing across programs, and a flat
+index would span every id handed out before its checker. So only the first 2^17 entries sit in a flat vector (2^24 ids
+of an `IdLinkStore`, 2^27 of a store with blocks of 1,024; at most 512 KiB of entries). The entries above sit in pages
+of 1,024, allocated on the first write to one of their ids (`IdIndex`): the sizes above are then what a checker that
+touches the whole range pays, and one that starts near the top pays 4 KiB per page it uses plus 4 bytes per page below
+it.
+
+The flat part is for the lookups. Every catalog project stays inside it, and without it each lookup loads the page
+first. Each layout against a fully flat index, in a run of its own: `--fast` release builds on a c4-standard-16 (Linux
+x86-64), 10 alternating pairs over the 22 catalog projects for the instructions, and 5 pairs of xstate-main at its
+default checker count with the id counters started at 805M by a throwaway patch:
+
+| index | single-threaded instructions, median (range) | xstate-main at 805M: peak RSS | wall |
+| --- | --- | ---: | ---: |
+| flat | | 655 MiB | 0.268 s |
+| every entry paged | +0.65% (+0.45% to +1.11%) | 233 MiB | 0.198 s |
+| `IdIndex`: first 2^17 flat, the rest paged | +0.12% (0.00% to +0.21%) | 235 MiB | 0.202 s |
+
+The instruction column is for fresh processes. With the counters at 805M, no entry is in the flat part and a lookup
+tests it first: xstate-main retires 0.76% more instructions than with a flat index, against 0.58% with every entry
+paged, and Compiler, the smallest project, 1.34% more. Both still finish sooner (4% and 12%), because no flat index is
+cleared.
+
+Measured and rejected: an out-of-line function for the paged part of the lookup, which loses nearly the whole gain
+(likely for the reason `IdLinkStore::dense_slot` gives: a call there costs every inlined caller), and growing the flat
+part by a quarter with `reserve_exact` instead of a plain `resize`, which measures the same.
 
 `tsrs_core::PagedLinkStore` keeps its own `MAX_PAGE_COUNT` limit and hash fallback. It is generic over arbitrary
 `u64` keys (not reserved ids offset to zero, which are what make a bound possible), its index entries are 16-byte
